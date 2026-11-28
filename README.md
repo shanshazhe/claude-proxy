@@ -279,23 +279,11 @@ After disabling, open a new terminal (or `unfunction claude` in the current one)
 
 ## Configuring Statusline
 
-The status-display card on `/login` follows the **proxy host's platform**, not the browser's platform. It is independent of ChatGPT / Copilot login and CLI routing. Both platform paths use `POST /api/auth/statusline/configure` under the local page's security guards. The Windows Statusline toggle sends `{ "enabled": true/false }`; the bundled statusline action sends an empty object.
+**Enable Statusline** on `/login` uses [Claude HUD](https://github.com/jarrodwatts/claude-hud) on macOS, Windows, and Linux. It is independent of provider login and CLI routing. The toggle calls `POST /api/auth/statusline/configure` with `{ "enabled": true }` or `{ "enabled": false }`.
 
-**Windows — Configure Statusline:** **Enable Statusline** is an on/off switch backed by [Claude HUD](https://github.com/jarrodwatts/claude-hud). Turning it on installs and enables the plugin from its marketplace through the official Claude CLI commands (user scope; needs network access), runs Claude HUD's own `install --replace` (which backs up `settings.json` first), sets `statusLine` to the unquoted forward-slash path of its `statusline.cmd` launcher so the same command works whether Claude Code runs it through PowerShell or Git Bash (Git Bash is not required; the Claude config path must not contain spaces), and writes the layout from [`claudehud/config.json`](claudehud/README.md). Turning it off uninstalls the plugin and removes only a Claude HUD `statusLine` command; other statusLine commands and unrelated settings are kept. The checked state reads Claude's persisted enabledPlugins setting and survives proxy restarts. An operation disables the checkbox until it finishes, and failures restore the actual state.
+Turning it on installs and enables the plugin through the official Claude CLI (user scope; network access is needed if the plugin is missing), then runs Claude HUD's `install --replace` to set the launcher and back up the previous `settings.json`. The installer supplies the [compact layout](claude-hud/README.md) if no HUD configuration exists. All platforms invoke the same `.mjs` launcher with `node "<path>/statusline.mjs"`. Paths with spaces are quoted. A compatible `node` must be on the PATH of the shell Claude Code uses to render the statusline.
 
-**macOS / Linux — Configure Statusline:** keeps the bundled Bash/jq implementation described below. It requires a discoverable Claude CLI, **Bash 3+**, and **jq 1.6+**; Node.js is not needed by the statusline. Missing dependencies are never downloaded automatically.
-
-On these non-Windows platforms, clicking the button explicitly **replaces the existing `statusLine` command**, even if you already have one. The original settings bytes are backed up to the same private `settings-backups/` directory described above. Gateway environment variables, authentication, hooks, permissions, and unrelated plugins remain unchanged.
-
-The statusline is a single Bash/jq line: `git:(branch)` with a trailing `*` for uncommitted changes (omitted outside Git repositories), model name, session effort when reported by Claude Code, current context usage (`ctx: used/total (pct%)`), whole-session `in/out/cache` tokens with the prompt-cache hit rate, and the cache state (`warm`, `cold`, or `dropped: <cause>`). `in` counts all input, including the cached system prompt. It is deployed into:
-
-```text
-<actual CLI config directory>/claude-proxy/statusline/<generation SHA-256>/
-```
-
-Each immutable generation contains the script and a launcher that quotes the probed Bash/jq paths. Dependency paths participate in the generation identity. Repeated installs verify the deployed script bytes before reuse; changed or unsafe generations are not silently overwritten, and older Claude HUD generations show as not configured until you click the button again. Settings are committed only after successful deployment. If saving fails, cleanup removes only a newly created deployment that is not referenced by the latest settings.
-
-The deployed Statusline works after moving this repository, provided Bash and jq remain available. Refresh the Statusline or open a new Claude session after configuring. See [Statusline provenance](statusline/SOURCE.md).
+Turning it off uninstalls Claude HUD and removes only a matching HUD `statusLine` command. Existing Bash statusline files and configuration backups are not deleted; the Bash installer is no longer offered. Refresh the statusline or open a new Claude session after configuring.
 
 ## Registering a macOS service
 
@@ -403,7 +391,7 @@ Main endpoints:
 | `POST /api/auth/copilot/start` | Starts Copilot device authorization; the page sends `{}` |
 | `GET /api/auth/flow/<id>` | Device-flow status snapshot |
 | `POST /api/auth/claude/configure` | Protected CLI configuration with an empty JSON object |
-| `POST /api/auth/statusline/configure` | Protected independent Statusline deployment with an empty JSON object |
+| `POST /api/auth/statusline/configure` | Protected Claude HUD toggle with `{ "enabled": true/false }` |
 | `POST /api/auth/macos/service/configure` | Protected macOS registration; 200 for a running no-op, 202 for a prepared asynchronous operation |
 | `POST /api/auth/project-memory/configure` | Protected independent maintenance switch; accepts only `{"enabled":true}` or `{"enabled":false}` |
 | `POST /api/auth/online-summary/configure` | Protected Online Summary settings; accepts only `enabled` (boolean), `model` (an ID from the list), and/or `threshold` (4096, 8192, 16384, or 32768) |
@@ -567,7 +555,7 @@ A custom `OPENAI_BASE_URL` receives the API key, model requests, and conversatio
 | Copilot 403 / no Claude models | Check the Copilot subscription, organization authorization, model picker, and policies; confirm the account can access the model |
 | `/v1/models` is temporarily empty | Initial discovery may exceed the response budget; retry later. Missing credentials, upstream outages, or unavailable permissions do not produce a fabricated default model |
 | CLI configuration button is unavailable | Ensure Claude CLI is discoverable, matching credentials exist, settings are valid and writable, and authentication conflicts have been resolved manually |
-| Statusline button is unavailable / deployment fails | Check CLI, Bash 3+, jq 1.6+, the bundled script, settings permissions, and private deployment integrity; login is not required. A proxy started before an upgrade must be restarted |
+| Statusline is unavailable / setup fails | Check that Claude Code can run, its settings are writable, and the HUD marketplace is reachable for first install. Restart a running proxy after updating its code |
 | Project Code Memory switch is unavailable / conflict | Check Claude CLI, CPython 3.9+, bundle integrity, and safe writable CLI directories. With dependencies ready, explicitly turning it on backs up and replaces an existing skill under `claude-proxy/skill-backups/`; only exact known older deployments upgrade automatically, including at startup while the switch is on. If installation fails, inspect both the skill and retained backups before retrying. Explicit off stays off after restart |
 | Service registration is unavailable | Confirm macOS GUI login, safe writable paths, matching label/installation, and supported environment/TLS options; no system service is created |
 | Service request disconnects / result is unknown | Let the page reconnect and verify its operation; do not repeat a lost POST blindly. Inspect private logs and status |
@@ -590,7 +578,6 @@ node --test test/*.test.js
 node --check mac/proxy.js
 node --check windows/proxy.js
 bash -n mac/start-proxy.sh
-bash -n statusline/statusline-command.sh
 cmp mac/proxy.js windows/proxy.js
 git diff --check
 ```
@@ -620,4 +607,4 @@ Windows PowerShell installation and wrapper execution are covered with temporary
 
 ## License
 
-The project retains the root [MIT LICENSE](LICENSE). `lib/device-login.js` preserves its Pi source attribution; the corresponding third-party MIT license is in [third-party/pi/LICENSE](third-party/pi/LICENSE). The statusline script's source and its single adaptation are documented in [statusline/SOURCE.md](statusline/SOURCE.md). Project Code Memory retains its [MIT LICENSE](project-code-memory/LICENSE); source-owner authorization and pinned bundle provenance are recorded in [project-code-memory/SOURCE.md](project-code-memory/SOURCE.md).
+The project retains the root [MIT LICENSE](LICENSE). `lib/device-login.js` preserves its Pi source attribution; the corresponding third-party MIT license is in [third-party/pi/LICENSE](third-party/pi/LICENSE). Project Code Memory retains its [MIT LICENSE](project-code-memory/LICENSE); source-owner authorization and pinned bundle provenance are recorded in [project-code-memory/SOURCE.md](project-code-memory/SOURCE.md).

@@ -119,15 +119,13 @@ for (const platform of ["mac", "windows"]) {
         if (name === "../lib/claude-setup") return { ...setup, getClaudeConfigRoot: () => configRoot,
           createClaudeSetup: (options) => setup.createClaudeSetup({ ...options, env: {}, configRoot,
             platform: platform === "windows" ? "win32" : "darwin",
-            installer: nativeRequire("../lib/statusline-install").createStatuslineInstaller({ configRoot }),
-            probe: async () => ({ cli: true, ...(platform === "windows"
-              ? { claudeCommand: { file: "claude.exe", args: [] } }
-              : { bash: "/bin/bash", jq: "test-jq" }) }),
-            hudInstaller: { async install() {
-                hudCalls.push("install");
+            probe: async () => ({ cli: true, claudeCommand: { file: "claude", args: [] } }),
+            hudInstaller: { isEnabled: () => hudCalls.at(-1) === true, async configure(_deps, enabled) {
+                hudCalls.push(enabled);
                 const latest = JSON.parse(fs.readFileSync(settingsFile, "utf8"));
-                fs.writeFileSync(settingsFile, JSON.stringify({ ...latest, enabledPlugins: { ...latest.enabledPlugins, "claude-hud@claude-hud": true } }));
-                return { success: true, kind: "claude-hud", message: "Run /reload-plugins, then /hud." };
+                if (enabled) latest.statusLine = { type: "command", command: `node "${path.join(configRoot, "plugins", "claude-hud", "statusline.mjs")}"` };
+                fs.writeFileSync(settingsFile, JSON.stringify({ ...latest, enabledPlugins: { ...latest.enabledPlugins, "claude-hud@claude-hud": enabled } }));
+                return { success: true, enabled };
               } }
           }) };
         if (name === "../lib/online-summary") return { ...observations,
@@ -320,25 +318,25 @@ for (const platform of ["mac", "windows"]) {
     assert.deepEqual(fs.readFileSync(path.join(backups, fs.readdirSync(backups)[0])), original);
     const state = await (await fetch(base + "/api/auth/status", { headers })).json();
     assert.equal(state.statusline.ready, true);
-    assert.equal(state.statusline.kind, platform === "windows" ? "claude-hud" : "statusline");
+    assert.equal(state.statusline.kind, "claude-hud");
     assert.deepEqual(hudCalls, []);
     assert.equal(state.macosService.instance, undefined);
     const serviceResult = await fetch(base + "/api/auth/macos/service/configure", { method: "POST", headers, body: "{}" });
     assert.equal(serviceResult.status, 200);
     assert.equal((await serviceResult.json()).state, "already_registered");
     assert.equal(serviceResult.headers.get("access-control-allow-origin"), null);
-    const statusline = await fetch(base + "/api/auth/statusline/configure", { method: "POST", headers, body: "{}" });
+    const statusline = await fetch(base + "/api/auth/statusline/configure", { method: "POST", headers, body: '{"enabled":true}' });
     assert.equal(statusline.status, 200);
     assert.equal((await statusline.json()).success, true);
     const latest = JSON.parse(fs.readFileSync(settingsFile, "utf8"));
     assert.deepEqual(latest.env, saved.env);
-    if (platform === "windows") {
-      assert.equal(latest.statusLine.command, "existing");
-      assert.equal(latest.enabledPlugins["claude-hud@claude-hud"], true);
-      assert.deepEqual(hudCalls, ["install"]);
-    } else {
-      assert.notEqual(latest.statusLine.command, "existing");
-      assert.deepEqual(hudCalls, []);
-    }
+    assert.match(latest.statusLine.command, /claude-hud[/\\]statusline\.mjs/);
+    assert.equal(latest.enabledPlugins["claude-hud@claude-hud"], true);
+    assert.equal((await (await fetch(base + "/api/auth/status", { headers })).json()).statusline.enabled, true);
+    const off = await fetch(base + "/api/auth/statusline/configure", { method: "POST", headers, body: '{"enabled":false}' });
+    assert.equal(off.status, 200);
+    assert.equal((await off.json()).enabled, false);
+    assert.equal(JSON.parse(fs.readFileSync(settingsFile, "utf8")).statusLine, undefined);
+    assert.deepEqual(hudCalls, [true, false]);
   });
 }

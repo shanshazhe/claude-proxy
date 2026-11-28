@@ -28,7 +28,7 @@ test("HUD status reads only Claude's user-scope installation record without runn
 });
 
 test("HUD on installs and enables it, runs Claude HUD's own install with the layout; off uninstalls", async (t) => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "hud-toggle-"));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "hud toggle "));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const calls = [];
   const settingsFile = path.join(root, "settings.json");
@@ -39,10 +39,12 @@ test("HUD on installs and enables it, runs Claude HUD's own install with the lay
     if (file === "C:\\node\\node.exe") {
       calls.push(args.slice(1).join(" "));
       assert.equal(args[0], path.join(installPath, "hud.mjs"));
-      // Stand-in for Claude HUD's installer: launcher files plus its Git Bash statusLine command.
-      fs.mkdirSync(path.join(root, "plugins", "claude-hud"), { recursive: true });
+      assert.deepEqual(args.slice(1), ["install", "--replace", "--shell", "posix"]);
+      const hudDir = path.join(root, "plugins", "claude-hud");
+      fs.mkdirSync(hudDir, { recursive: true });
+      fs.writeFileSync(path.join(hudDir, "statusline.mjs"), "// Synthetic launcher");
       fs.writeFileSync(settingsFile, JSON.stringify({ ...readSettings(), statusLine: { type: "command",
-        command: 'exec "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/claude-hud/statusline.cmd"' } }));
+        command: `'C:\\node\\node.exe' '${path.join(hudDir, "statusline.mjs")}'` } }));
       return done(null);
     }
     const operation = args[command.args.length + 1];
@@ -63,29 +65,29 @@ test("HUD on installs and enables it, runs Claude HUD's own install with the lay
   assert.equal((await installer.configure({ claudeCommand: command }, true)).enabled, true);
   assert.equal(installer.isEnabled(), true);
   assert.equal(createClaudeHudInstaller(options).isEnabled(), true);
-  // One command for both shells Claude Code may use: an unquoted forward-slash path to the .cmd launcher.
-  const launcher = path.join(root, "plugins", "claude-hud", "statusline.cmd").replace(/\\/g, "/");
+  const launcher = `node "${path.join(root, "plugins", "claude-hud", "statusline.mjs").replace(/\\/g, "/")}"`;
+  assert.equal(fs.existsSync(path.join(root, "plugins", "claude-hud", "statusline.cmd")), false);
   assert.deepEqual(readSettings().statusLine, { type: "command", command: launcher });
   assert.equal(readSettings().env.KEEP, "yes");
   assert.equal(isClaudeHudCommand(launcher, { configRoot: root }), true);
   assert.deepEqual(fs.readFileSync(path.join(root, "plugins", "claude-hud", "config.json")),
-    fs.readFileSync(path.join(__dirname, "..", "claudehud", "config.json")));
+    fs.readFileSync(path.join(__dirname, "..", "claude-hud", "config.json")));
   assert.equal((await installer.configure({ claudeCommand: command }, false)).enabled, false);
   assert.deepEqual([installer.isInstalled(), installer.isEnabled()], [false, false]);
   await installer.configure({ claudeCommand: command }, true);
-  assert.deepEqual(calls, ["marketplace", "install", "enable", "install --replace --shell gitbash", "uninstall",
-    "marketplace", "install", "enable", "install --replace --shell gitbash"]);
+  assert.deepEqual(calls, ["marketplace", "install", "enable", "install --replace --shell posix", "uninstall",
+    "marketplace", "install", "enable", "install --replace --shell posix"]);
   fs.writeFileSync(settingsFile, JSON.stringify({ enabledPlugins: { "claude-hud@claude-hud": true } }));
   await installer.configure({ claudeCommand: command }, true);
-  assert.equal(calls.at(-2), "install --replace --shell gitbash", "an installed, enabled plugin is not reinstalled or re-enabled");
+  assert.equal(calls.at(-2), "install --replace --shell posix", "an installed, enabled plugin is not reinstalled or re-enabled");
   assert.equal(calls.length, 10);
   registry({});
   await installer.configure({ claudeCommand: command }, false);
   assert.equal(calls.length, 10, "nothing to uninstall");
 });
 
-test("HUD refuses a config path with spaces instead of writing a command a shell would split", async (t) => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "hud spaced "));
+test("HUD rejects a launcher path that would interpolate shell variables", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "hud $VALUE "));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   fs.mkdirSync(path.join(root, "plugins"), { recursive: true });
   fs.writeFileSync(path.join(root, "plugins", "installed_plugins.json"), JSON.stringify({ plugins: {
@@ -95,6 +97,39 @@ test("HUD refuses a config path with spaces instead of writing a command a shell
   const installer = createClaudeHudInstaller({ configRoot: root, execFileImpl() { assert.fail("must not run anything"); } });
   await assert.rejects(installer.configure({ claudeCommand: command }, true), { setupCode: "hud-configure" });
   assert.deepEqual(fs.readFileSync(path.join(root, "settings.json")), before);
+});
+
+test("HUD preserves an existing layout while switching to the shared Node command", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "hud posix "));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const hudDir = path.join(root, "plugins", "claude-hud");
+  const installPath = path.join(root, "cache", "hud");
+  const settingsFile = path.join(root, "settings.json");
+  const configFile = path.join(hudDir, "config.json");
+  const node = "/path to/node";
+  const launcher = `'${node}' '${path.join(hudDir, "statusline.mjs")}'`;
+  const settings = { enabledPlugins: { "claude-hud@claude-hud": true }, env: { KEEP: "yes" } };
+  fs.mkdirSync(hudDir, { recursive: true });
+  fs.writeFileSync(path.join(root, "plugins", "installed_plugins.json"), JSON.stringify({ plugins: {
+    "claude-hud@claude-hud": [{ scope: "user", installPath }] } }));
+  fs.writeFileSync(settingsFile, JSON.stringify({ ...settings, statusLine: { type: "command", command: "old-bash-statusline" } }));
+  let calls = 0;
+  const installer = createClaudeHudInstaller({ configRoot: root, node, execFileImpl(file, args, _options, done) {
+    calls++;
+    assert.equal(file, node);
+    assert.deepEqual(args, [path.join(installPath, "hud.mjs"), "install", "--replace", "--shell", "posix"]);
+    fs.writeFileSync(settingsFile, JSON.stringify({ ...settings, statusLine: { type: "command", command: launcher } }));
+    done(null);
+  } });
+  assert.equal((await installer.configure({ claudeCommand: command }, true)).enabled, true);
+  const expected = `node "${path.join(hudDir, "statusline.mjs").replace(/\\/g, "/")}"`;
+  assert.deepEqual(JSON.parse(fs.readFileSync(settingsFile, "utf8")), { ...settings, statusLine: { type: "command", command: expected } });
+  assert.equal(isClaudeHudCommand(expected, { configRoot: root }), true);
+  assert.deepEqual(fs.readFileSync(configFile), fs.readFileSync(path.join(__dirname, "..", "claude-hud", "config.json")));
+  fs.writeFileSync(configFile, '{"lineLayout":"expanded"}');
+  await installer.configure({ claudeCommand: command }, true);
+  assert.equal(fs.readFileSync(configFile, "utf8"), '{"lineLayout":"expanded"}');
+  assert.equal(calls, 2);
 });
 
 test("HUD launcher recognition covers official relative commands and user registry paths only", (t) => {
@@ -108,24 +143,24 @@ test("HUD launcher recognition covers official relative commands and user regist
   } }));
   const matches = (command) => isClaudeHudCommand(command, { configRoot: root, home });
   for (const command of [
-    'exec "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/claude-hud/statusline.cmd"',
     'node "$HOME/.claude/plugins/claude-hud/statusline.mjs"',
     'node "${CLAUDE_CONFIG_DIR}/plugins/claude-hud/statusline.mjs"',
     `node "${path.join(root, "plugins", "claude-hud", "statusline.mjs")}"`,
-    `C:\\Windows\\System32\\cmd.exe /d /s /c ""C:\\Program Files\\nodejs\\node.exe" "${path.join(root, "plugins", "claude-hud", "statusline.mjs")}""`,
-    `"${path.join(home, ".claude", "plugins", "claude-hud", "statusline.cmd")}"`,
     `"C:\\Program Files\\nodejs\\node.exe" "${installed}/scripts/statusline.mjs"`,
     `node "${installed}/hud.mjs"`, `node "${installed}/dist/index.js"`
   ]) assert.equal(matches(command), true, command);
   for (const command of [undefined, "my-custom-statusline", 'node "/project/hud/statusline.mjs"',
     `node "${installed}/custom.mjs"`, `node "${installed}-other/statusline.mjs"`,
-    'exec "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/claude-hud/custom.cmd"',
+    'exec "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/claude-hud/statusline.cmd"',
+    `"${path.join(home, ".claude", "plugins", "claude-hud", "statusline.cmd")}"`,
+    `"${installed}/statusline.cmd"`,
+    `C:\\Windows\\System32\\cmd.exe /d /s /c ""C:\\Program Files\\nodejs\\node.exe" "${path.join(root, "plugins", "claude-hud", "statusline.mjs")}""`,
     `echo "${installed}/statusline.mjs"`, `node "${installed}/statusline.mjs" --custom`,
     `node "${installed}/statusline.mjs.backup"`
   ]) assert.equal(matches(command), false, String(command));
   fs.writeFileSync(path.join(root, "plugins", "installed_plugins.json"), "broken");
   assert.equal(matches(`node "${installed}/hud.mjs"`), false);
-  assert.equal(matches('exec "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/claude-hud/statusline.cmd"'), true);
+  assert.equal(matches('node "$HOME/.claude/plugins/claude-hud/statusline.mjs"'), true);
 });
 
 for (const alreadyAdded of [false, true]) {

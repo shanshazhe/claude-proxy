@@ -475,8 +475,15 @@ test("HTTP setup rejects absent credentials, returns safe status and concurrentl
   let configRoot;
   const { api, store } = await fixture(t, { env: {}, setupFactory: (store) => {
     configRoot = path.join(store.directory, "cli");
-    return createClaudeSetup({ configRoot, store, env: {}, platform: "linux", probe: async () => ({ cli: true, bash: "/bin/bash", jq: "test-jq", node: process.execPath }),
-      installer: { validateBundle() {}, deploy: () => ({ command: "local-statusline" }), cleanup() {}, isConfigured: (value) => value?.command === "local-statusline" } });
+    return createClaudeSetup({ configRoot, store, env: {}, platform: "linux",
+      probe: async () => ({ cli: true, claudeCommand: { file: "claude", args: [] } }),
+      hudInstaller: { async configure(_deps, enabled) {
+        const file = path.join(configRoot, "settings.json");
+        const existing = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : {};
+        fs.mkdirSync(configRoot, { recursive: true });
+        fs.writeFileSync(file, JSON.stringify({ ...existing, statusLine: { type: "command", command: "local-statusline" } }));
+        return { success: true, enabled };
+      } } });
   } });
   const status = await api("/api/auth/status");
   assert.equal(JSON.parse(status.text).claudeCli.ready, false);
@@ -484,7 +491,7 @@ test("HTTP setup rejects absent credentials, returns safe status and concurrentl
   assert.equal(fs.existsSync(configRoot), false);
   store.saveLogin("openai", { type: "api_key", key: "private-upstream-key" });
   assert.equal(JSON.parse((await api("/api/auth/status")).text).claudeCli.ready, true);
-  const results = await Promise.all(["claude", "statusline"].map((name) => api(`/api/auth/${name}/configure`, { method: "POST", body: "{}" })));
+  const results = await Promise.all(["claude", "statusline"].map((name) => api(`/api/auth/${name}/configure`, { method: "POST", body: name === "statusline" ? '{"enabled":true}' : "{}" })));
   for (const result of results) {
     assert.equal(result.status, 200);
     assert.equal(JSON.parse(result.text).success, true);
