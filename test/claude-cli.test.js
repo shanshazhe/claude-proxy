@@ -139,17 +139,20 @@ test("installed Claude CLI gets real links from built-in WebSearch through the g
       return replyGpt(body, options, "search-done");
     },
     searchResponses: async (body, options) => {
-      const payload = { model: body.model, include: [] };
-      options.adjustPayload(payload, { kind: "codex" });
-      searches.push({ body, payload });
+      const { requestGpt } = require("../lib/pi-gpt");
+      const { eventsFor, sse, payloadOf, jwt, text } = require("./helpers/pi-fixture");
       const call = { type: "web_search_call", id: "ws_fixture", status: "completed",
         action: { type: "search", queries: ["gateway fixture query"], sources: [{ type: "url", url: "https://fixture.example/result" }] } };
-      options.onProviderEvent({ type: "response.output_item.added", output_index: 0, item: { type: "web_search_call", id: "ws_fixture", status: "in_progress" } });
-      options.onProviderEvent({ type: "response.output_item.done", output_index: 0, item: call });
-      options.onProviderEvent({ type: "response.output_item.done", output_index: 1, item: { type: "message", content: [{ type: "output_text", text: "Fixture summary.",
-        annotations: [{ type: "url_citation", url: "https://fixture.example/result?utm_source=openai", title: "Fixture Result Title" }] }] } });
-      options.onProviderEvent({ type: "response.completed", response: { status: "completed", output: [] } });
-      return { usage };
+      const answer = text("Fixture summary.");
+      answer.content[0].annotations = [{ type: "url_citation", url: "https://fixture.example/result?utm_source=openai", title: "Fixture Result Title" }];
+      const events = eventsFor([call, answer]);
+      events.at(-1).type = "response.done"; // Codex alias with empty response.output.
+      return requestGpt(body, { ...options,
+        loadAuth: async () => ({ kind: "codex", token: jwt("fixture-search") }),
+        fetchImpl: async (_, init) => {
+          searches.push({ body, payload: payloadOf(init) });
+          return sse(events);
+        } });
     }
   }, ["--tools", "WebSearch", "--allowedTools", "WebSearch", "-p", "Search the web for gateway fixture query"]);
   assert.equal(result.is_error, false);
@@ -172,8 +175,10 @@ for (const mode of ["threshold", "context-error", "oversized-summary"]) {
     let rejectedSummaryBytes;
     const observed = [];
     const { upstreamError } = require("../lib/upstream-error");
-    const tooLong = () => upstreamError({ code: "context_length_exceeded", type: "invalid_request_error",
-      message: "Your input exceeds the context window of this model." });
+    const { requestGpt: requestViaPi } = require("../lib/pi-gpt");
+    const { sse } = require("./helpers/pi-fixture");
+    const contextError = { code: "context_length_exceeded", type: "invalid_request_error",
+      message: "Your input exceeds the context window of this model." };
     const { result } = await runCli({
       // Claude Code compacts an anthropic/gpt-* model at its threshold only when this window is declared.
       envOverrides: { CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: mode === "context-error" ? "95" : "10", CLAUDE_CODE_MAX_CONTEXT_TOKENS: "200000" },
@@ -185,13 +190,17 @@ for (const mode of ["threshold", "context-error", "oversized-summary"]) {
           if (mode === "oversized-summary") {
             const bytes = Buffer.byteLength(JSON.stringify(body.messages));
             rejectedSummaryBytes ??= bytes;
-            if (bytes >= rejectedSummaryBytes) throw tooLong();
+            if (bytes >= rejectedSummaryBytes) throw upstreamError(contextError);
           }
           const content = "The user asks to read fixture.txt and finish. The file contains compaction-fixture-marker. Continue and answer compact-resumed-ok.";
           return replyGpt(body, options, content);
         }
         ordinary++;
-        if (mode === "context-error" && ordinary >= 2 && compactions === 0) throw tooLong();
+        if (mode === "context-error" && ordinary >= 2 && compactions === 0) {
+          return requestViaPi(body, { ...options, remember: false,
+            loadAuth: async () => ({ kind: "api", token: "offline" }),
+            fetchImpl: async () => sse([{ type: "error", error: { ...contextError, message: "Upstream rejected the request." } }], true) });
+        }
         if (ordinary === 1) {
           return replyGpt(body, options, [{ type: "tool_use", id: "call_fixture", name: "Read", input: { file_path: "fixture.txt" } }],
             "tool_use", mode === "context-error" ? usage : { input_tokens: 10000, output_tokens: 10, cache_read_input_tokens: 180000 });

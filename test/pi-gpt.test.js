@@ -63,9 +63,32 @@ test("Codex response.done terminal aliases complete normally and reach search ob
   assert.equal(seen.at(-1), "response.completed");
 });
 
-test("Codex reasoning keeps the gateway mapping: no effort without a request, none when disabled", async () => {
-  const cases = [[{}, { summary: "auto" }], [{ thinking: { type: "disabled" } }, undefined],
-    [{ thinking: { type: "adaptive" } }, { summary: "auto", effort: "medium" }], [{ output_config: { effort: "high" } }, { summary: "auto", effort: "high" }]];
+test("native output snapshot for replay and search does not reassemble Pi content", async () => {
+  const first = text("first");
+  const second = { ...text("second"), id: "msg_second" };
+  const itemDone = (output_index, item) => ({ type: "response.output_item.done", output_index, item });
+  for (const kind of ["api", "codex"]) {
+    for (const output of [undefined, [], [{ ...first, phase: "final_answer" }, second]]) {
+      const observed = [];
+      const terminal = { type: kind === "codex" ? "response.done" : "response.completed", response: { status: "completed", output } };
+      const message = await request({}, {
+        loadAuth: async () => kind === "api" ? auth : { kind, token: jwt("terminal-hook") },
+        fetchImpl: async () => sse([itemDone(4, second), itemDone(2, first), terminal]),
+        onProviderEvent: (event) => observed.push(event)
+      });
+      assert.deepEqual(observed.map(({ type }) => type), ["response.output_item.done", "response.output_item.done", "response.completed"]);
+      assert.deepEqual(observed.at(-1).response.output, output?.length ? output : [first, second]);
+      assert.deepEqual(message.content.map((block) => block.text), ["second", "first"]);
+    }
+  }
+});
+
+test("Codex uses Pi defaults unless the client explicitly requests thinking or effort", async () => {
+  const cases = [[{}, { effort: "none" }], [{ thinking: { type: "disabled" }, output_config: { effort: "high" } }, { effort: "none" }],
+    [{ thinking: { type: "adaptive" } }, { summary: "auto", effort: "medium" }],
+    [{ thinking: { type: "enabled", budget_tokens: 1024 } }, { summary: "auto", effort: "medium" }],
+    [{ thinking: { type: "adaptive" }, output_config: { effort: "high" } }, { summary: "auto", effort: "high" }],
+    [{ model: "gpt-6.2-sol" }, undefined]];
   for (const [body, expected] of cases) {
     await request({ model: "gpt-6-luna", ...body }, { loadAuth: async () => ({ kind: "codex", token: jwt("reasoning"), accountId: "reasoning" }),
       fetchImpl: async (_, options) => { assert.deepEqual(payloadOf(options).reasoning, expected, JSON.stringify(body)); return sse(eventsFor()); } });
@@ -78,10 +101,34 @@ test("dynamic GPT IDs and every Sol effort work without a static model registry"
       assert.deepEqual(payloadOf(options).reasoning, { summary: "auto", effort }); return sse(eventsFor());
     } });
   }
-  // Disabled thinking omits reasoning: Codex rejects effort "none" for some models.
-  await request({ model: "gpt-future-unlisted", thinking: { type: "disabled" } }, { fetchImpl: async (_, options) => {
-    assert.equal(payloadOf(options).model, "gpt-future-unlisted"); assert.equal(payloadOf(options).reasoning, undefined); return sse(eventsFor());
+  await request({ model: "gpt-future-unlisted" }, { fetchImpl: async (_, options) => {
+    assert.equal(payloadOf(options).model, "gpt-future-unlisted"); return sse(eventsFor());
   } });
+});
+
+test("Pi emits native effort and its own tool strictness defaults", async () => {
+  const input_schema = { type: "object", properties: { hint: { type: "string" } } };
+  for (const kind of ["api", "codex"]) {
+    await request({ model: "gpt-6.2-sol", output_config: { effort: "minimal" }, tools: [{ name: "read", input_schema }] }, {
+      loadAuth: async () => kind === "codex" ? { kind, token: jwt("native-effort"), accountId: "native-effort" } : auth,
+      fetchImpl: async (_, options) => {
+        const payload = payloadOf(options);
+        assert.deepEqual(payload.reasoning, { summary: "auto", effort: "low" });
+        assert.deepEqual(payload.tools[0].parameters, input_schema);
+        assert.equal(payload.tools[0].strict, kind === "codex" ? null : false);
+        return sse(eventsFor(), true);
+      }
+    });
+  }
+});
+
+test("OpenAI uses its Pi model defaults when no effort is requested", async () => {
+  for (const [model, reasoning] of [["gpt-6.1-sol", undefined], ["gpt-6-luna", { effort: "none" }]]) {
+    await request({ model }, { fetchImpl: async (_, options) => {
+      assert.deepEqual(payloadOf(options).reasoning, reasoning);
+      return sse(eventsFor());
+    } });
+  }
 });
 
 test("Anthropic tools, results, URLs/base64 and accompanying user text survive Pi conversion", async () => {
@@ -147,55 +194,132 @@ test("complete text items without deltas still reach streaming clients", async (
   assert.equal(delivered.join(""), "你好🙂");
 });
 
-test("terminal output completes missing items without repeating streamed ones", async () => {
-  const first = text("first");
-  const second = { ...text("second"), id: "msg_second" };
+test("terminal-only Responses content fails instead of returning a successful empty or partial reply", async () => {
   const tool = { type: "function_call", id: "fc_terminal", call_id: "call_terminal", name: "read", arguments: '{"line":2}' };
-  const output = [first, second, tool];
-  const completed = eventsFor([], { output }).at(-1);
-  for (const prefix of [[], eventsFor([first]).slice(0, -1), eventsFor([first]).slice(0, 2)]) {
-    const textDeltas = [];
-    const toolIds = [];
-    const result = await request({ stream: true }, {
-      fetchImpl: async () => sse([...prefix, completed]),
-      onEvent(event) {
-        if (event.type === "text_delta") textDeltas.push(event.delta);
-        if (event.type === "toolcall_end") toolIds.push(event.toolCall.id);
-      }
-    });
-    assert.deepEqual(textDeltas, ["first", "second"]);
-    assert.deepEqual(toolIds, ["call_terminal|fc_terminal"]);
-    assert.deepEqual(result.content, [
-      { type: "text", text: "first" }, { type: "text", text: "second" },
-      { type: "tool_use", id: "call_terminal", name: "read", input: { line: 2 } }
-    ]);
-    assert.equal(result.stop_reason, "tool_use");
+  for (const stream of [false, true]) {
+    for (const [items, output] of [[[], [text("terminal text")]], [[text("answer")], [text("answer"), tool]]]) {
+      const seen = [];
+      const events = eventsFor(items, { output });
+      if (stream) events.at(-1).type = "response.done";
+      await assert.rejects(request({ stream }, {
+        ...(stream && { loadAuth: async () => ({ kind: "codex", token: jwt("terminal-only") }) }),
+        fetchImpl: async () => sse(events), onEvent: (event) => seen.push(event.type)
+      }), { status: 502, message: /terminal.*without.*output_item\.done/ });
+      assert.ok(!seen.includes("toolcall_end"));
+      assert.ok(!seen.includes("done"));
+    }
   }
 });
 
-test("native search hooks expose raw tools/sources even with empty terminal output", async () => {
-  const search = { type: "web_search_call", id: "ws_1", status: "completed", action: { type: "search", sources: [{ type: "url", url: "https://example.test" }] } };
-  const seen = [];
-  await request({}, { loadAuth: async () => ({ kind: "copilot", token: "mock", baseUrl: "https://copilot.example", headers: { "Copilot-Integration-Id": "vscode-chat" } }),
-    adjustPayload: (body) => { body.tools = [{ type: "web_search" }]; body.tool_choice = "required"; }, onProviderEvent: (event) => seen.push(event),
-    fetchImpl: async (url, options) => {
-      assert.equal(url, "https://copilot.example/responses");
-      assert.deepEqual(payloadOf(options).tools, [{ type: "web_search" }]);
-      return sse(eventsFor([search, text()]));
-    } });
-  assert.ok(seen.some((event) => event.item?.action?.sources?.length));
+test("max-output truncation rejects missing text but preserves text already streamed", async () => {
+  const message = text("partial reply");
+  const terminal = eventsFor([], { status: "incomplete", incomplete_details: { reason: "max_output_tokens" }, output: [message] }).at(-1);
+  terminal.type = "response.incomplete";
+  const [added, delta] = eventsFor([message]);
+  for (const stream of [false, true]) {
+    const seen = [];
+    for (const prefix of [[], [added, { ...delta, delta: "partial" }]]) {
+      await assert.rejects(request({ stream }, { fetchImpl: async () => sse([...prefix, terminal]), onEvent: (event) => seen.push(event.type) }),
+        { status: 502, message: /terminal.*without.*output_item\.done/ });
+    }
+    assert.ok(!seen.includes("done"));
+    const reply = await request({ stream }, { fetchImpl: async () => sse([added, delta, terminal]) });
+    assert.equal(reply.stop_reason, "max_tokens");
+    assert.deepEqual(reply.content, [{ type: "text", text: "partial reply" }]);
+    const tool = { type: "function_call", id: "fc_truncated", call_id: "call_truncated", name: "read", arguments: '{', status: "incomplete" };
+    const truncated = { ...terminal, response: { ...terminal.response, output: [message, tool] } };
+    const withoutTool = await request({ stream }, { fetchImpl: async () => sse([added, delta, truncated]) });
+    assert.equal(withoutTool.stop_reason, "max_tokens");
+    assert.deepEqual(withoutTool.content, reply.content);
+  }
 });
 
-for (const envelope of ["http", "event", "failed"]) {
+test("the gateway emits a missing Claude delta from Pi's completed item only", async () => {
+  const message = text("prefix and suffix");
+  const reasoning = { type: "reasoning", id: "rs_terminal", summary: [{ type: "summary_text", text: "terminal reasoning" }] };
+  for (const kind of ["api", "codex"]) {
+    const events = eventsFor([message, reasoning]);
+    events[1].delta = "prefix";
+    if (kind === "codex") events.at(-1).type = "response.done";
+    const providerEvents = [];
+    const deltas = [];
+    const result = await request({ stream: true }, {
+      loadAuth: async () => kind === "api" ? auth : { kind, token: jwt("terminal"), accountId: "terminal" },
+      fetchImpl: async () => sse(events.filter(({ type }) => !type.startsWith("response.reasoning_summary")), true),
+      onProviderEvent: (event) => providerEvents.push(event.type),
+      onEvent(event) { if (event.type.endsWith("_delta")) deltas.push([event.type, event.delta]); }
+    });
+    assert.equal(providerEvents.filter((type) => type === "response.output_item.done").length, 2);
+    assert.equal(providerEvents.at(-1), "response.completed");
+    assert.deepEqual(deltas, [["text_delta", "prefix"], ["text_delta", " and suffix"], ["thinking_delta", "terminal reasoning"]]);
+    assert.equal(result.content[0].text, "prefix and suffix");
+    assert.equal(result.content[1].thinking, "terminal reasoning");
+  }
+});
+
+test("native search hooks preserve the output snapshot with or without item events", async () => {
+  const search = { type: "web_search_call", id: "ws_1", status: "completed", action: { type: "search", sources: [{ type: "url", url: "https://example.test" }] } };
+  const output = [search, text()];
+  for (const events of [eventsFor(output), [eventsFor([], { output }).at(-1)]]) {
+    const seen = [];
+    await request({}, { loadAuth: async () => ({ kind: "copilot", token: "mock", baseUrl: "https://copilot.example", headers: { "Copilot-Integration-Id": "vscode-chat" } }),
+      adjustPayload: (body) => { body.tools = [{ type: "web_search" }]; body.tool_choice = "required"; }, onProviderEvent: (event) => seen.push(event),
+      fetchImpl: async (url, options) => {
+        assert.equal(url, "https://copilot.example/responses");
+        assert.deepEqual(payloadOf(options).tools, [{ type: "web_search" }]);
+        return sse(events);
+      } });
+    assert.deepEqual(seen.at(-1).response.output, output);
+  }
+});
+
+for (const envelope of ["http", "failed"]) {
   test(`context-limit ${envelope} errors retain compaction semantics`, async () => {
     const detail = { code: "context_length_exceeded", message: "too much input", type: "invalid_request_error" };
     await assert.rejects(request({}, { fetchImpl: async () => envelope === "http" ? new Response(JSON.stringify({ error: detail }), { status: 400 })
-      : sse([envelope === "event" ? { type: "error", error: detail } : { type: "response.failed", response: { status: "failed", error: detail } }]) }),
+      : sse([{ type: "response.failed", response: { status: "failed", error: detail } }]) }),
     (error) => error.status === 400 && error.code === detail.code && /^prompt is too long:/.test(error.message));
   });
 }
 
-test("Codex HTTP context-limit code is retained even when Pi returns only the message", async () => {
+test("Codex raw error events retain context-limit codes without a patched Pi error event", async () => {
+  const detail = { code: "context_length_exceeded", message: "too much input {provider detail}", type: "invalid_request_error" };
+  for (const event of [{ type: "error", error: detail }, { ...detail, type: "error" }]) {
+    await assert.rejects(request({}, { loadAuth: async () => ({ kind: "codex", token: jwt("structured") }),
+      fetchImpl: async () => sse([event]) }),
+    { status: 400, code: detail.code, message: /^prompt is too long: too much input/ });
+  }
+});
+
+test("nested Responses SSE context errors preserve compaction semantics", async () => {
+  for (const code of ["context_length_exceeded", "max_context_length_exceeded"]) {
+    const detail = { code, message: "upstream rejected the request" };
+    const event = { type: "error", error: detail };
+    for (const name of ["", "message", "error"]) {
+      const fetchImpl = async () => name === "error" ? sse([event], true) : new Response(
+        `${name ? `event: ${name}\n` : ""}data: ${JSON.stringify(event)}\n\n`, { headers: { "content-type": "text/event-stream" } });
+      await assert.rejects(request({}, { fetchImpl }),
+        { status: 400, code, message: /^prompt is too long: upstream rejected the request/ });
+    }
+  }
+});
+
+test("context codes in ordinary Responses text are not interpreted as errors", async () => {
+  const content = '{"type":"error","error":{"code":"context_length_exceeded"}}';
+  const events = eventsFor([text(content)]);
+  const result = await request({}, { fetchImpl: async () => new Response(
+    events.map((event) => `event: message\ndata: ${JSON.stringify(event)}\n\n`).join(""),
+    { headers: { "content-type": "text/event-stream" } }) });
+  assert.equal(result.content[0].text, content);
+});
+
+test("JSON inside a plain HTTP error message is not mistaken for a provider code", async () => {
+  const text = 'fixture rejected {"error":{"code":"context_length_exceeded"}}';
+  await assert.rejects(request({}, { fetchImpl: async () => new Response(text, { status: 429 }) }),
+    (error) => error.status === 429 && error.code === undefined && error.message.includes(text));
+});
+
+test("Codex HTTP context-limit code reaches the Claude Code error mapping", async () => {
   const detail = { code: "context_length_exceeded", message: "too much input" };
   await assert.rejects(request({}, { loadAuth: async () => ({ kind: "codex", token: jwt("context"), accountId: "context" }),
     fetchImpl: async () => Response.json({ error: detail }, { status: 400 }) }),
@@ -241,7 +365,8 @@ test("proxy adds no idle deadline to Pi streams and still cancels a stalled body
 });
 
 test("missing terminal events fail instead of inventing success", async () => {
-  await assert.rejects(request({}, { fetchImpl: async () => sse(eventsFor().slice(0, -1)) }), /stop reason|terminal/);
+  await assert.rejects(request({}, { fetchImpl: async () => sse(eventsFor().slice(0, -1)) }),
+    { status: 502, message: /stop reason|terminal/ });
 });
 
 test("client abort is forwarded and no later stream events are delivered", async () => {

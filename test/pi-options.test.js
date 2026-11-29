@@ -1,6 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { getPromptCacheKey, getResponsesReasoning } = require("../lib/pi-options");
+const { getPromptCacheKey, getResponsesEffort } = require("../lib/pi-options");
 
 // Provider wire/conversion coverage now exercises the actual Pi runtime in pi-gpt.test.js.
 test("prompt cache identity stays stable across turns and separates sessions", () => {
@@ -22,12 +22,15 @@ test("moving native cache annotations does not change fallback GPT cache identit
   assert.equal(getPromptCacheKey(first), getPromptCacheKey(next));
 });
 
-test("reasoning effort follows Pi model metadata, not its name", () => {
+test("reasoning effort follows Pi model metadata, not its name", async () => {
+  const { clampThinkingLevel } = await import("@earendil-works/pi-ai/models");
   const reasoning = { reasoning: true, thinkingLevelMap: { xhigh: "xhigh", max: "max" } };
   for (const effort of ["low", "medium", "high", "xhigh", "max"]) {
-    assert.deepEqual(getResponsesReasoning({ model: "any-id", output_config: { effort } }, reasoning), { summary: "auto", effort });
+    assert.equal(getResponsesEffort({ model: "any-id", output_config: { effort } }, reasoning, clampThinkingLevel), effort);
   }
-  assert.deepEqual(getResponsesReasoning({ output_config: { effort: "max" } }, { reasoning: true }), { summary: "auto", effort: "high" });
-  assert.equal(getResponsesReasoning({ thinking: { type: "disabled" } }, reasoning), undefined);
-  assert.equal(getResponsesReasoning({ output_config: { effort: "max" } }, { reasoning: false }), undefined);
+  assert.equal(getResponsesEffort({ output_config: { effort: "max" } }, { reasoning: true }, clampThinkingLevel), "high");
+  assert.equal(getResponsesEffort({ thinking: { type: "disabled" }, output_config: { effort: "high" } }, reasoning, clampThinkingLevel), undefined);
+  assert.equal(getResponsesEffort({}, reasoning, clampThinkingLevel), undefined);
+  assert.equal(getResponsesEffort({ thinking: { type: "adaptive" } }, reasoning, clampThinkingLevel), "medium");
+  assert.equal(getResponsesEffort({ output_config: { effort: "max" } }, { reasoning: false }, clampThinkingLevel), undefined);
 });

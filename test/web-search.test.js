@@ -115,9 +115,9 @@ function fakeResponses(script) {
 const added = (index, id) => ({ type: "response.output_item.added", output_index: index, item: { type: "web_search_call", id, status: "in_progress" } });
 const done = (index, item) => ({ type: "response.output_item.done", output_index: index, item });
 
-test("GPT searches keep their model and recover items when the completed output is empty", async () => {
-  const { impl, seen } = fakeResponses({ events: [added(0, "ws_1"), done(0, call("ws_1", [{ type: "url", url: "https://nodejs.org/" }])),
-    done(1, message("Summary.")), { type: "response.completed", response: { status: "completed", output: [] } }] });
+test("GPT searches keep their model and consume the terminal snapshot from Pi", async () => {
+  const { impl, seen } = fakeResponses({ events: [{ type: "response.completed", response: { status: "completed",
+    output: [call("ws_1", [{ type: "url", url: "https://nodejs.org/" }]), message("Summary.")] } }] });
   const body = request({ allowed_domains: ["nodejs.org"] }, { model: "gpt-6.1-sol", system: "search policy", max_tokens: 100 });
   const onReplayFailure = () => {};
   const result = await runWebSearch(body, parseWebSearchRequest(body), { requestGptImpl: impl, onReplayFailure });
