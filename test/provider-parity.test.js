@@ -134,8 +134,9 @@ test("Codex parity: public reasoning, parallel tools and byte-exact encrypted re
   assert.ok(!JSON.stringify(current.first).includes(native[0].encrypted_content));
   assert.deepEqual(current.second.content, [{ type: "text", text: "Both files read. 完成。" }]);
   assert.deepEqual(current.second.usage, { input_tokens: 464, output_tokens: 12, cache_read_input_tokens: 1536 });
-  // Both adapters explicitly disable strict schemas; a server default must not decide it.
-  for (const { payload } of [...old.upstream, ...current.upstream]) assert.equal(payload.tools[0].strict, false);
+  // The old gateway forced false; the new gateway lets Pi serialize Codex's default.
+  for (const { payload } of old.upstream) assert.equal(payload.tools[0].strict, false);
+  for (const { payload } of current.upstream) assert.equal(payload.tools[0].strict, null);
   // Pi places the system prompt in a leading developer item instead of `instructions`
   // (stable prefix for prompt caching). Everything else, including replayed items, is unchanged.
   for (const [index, { payload }] of current.upstream.entries()) {
@@ -145,7 +146,7 @@ test("Codex parity: public reasoning, parallel tools and byte-exact encrypted re
   }
   const project = ({ payload, url, authorization, account }) => ({ url, authorization, account,
     model: payload.model, reasoning: payload.reasoning,
-    tools: payload.tools,
+    tools: payload.tools.map(({ strict, ...tool }) => tool),
     stream: payload.stream, store: payload.store, prompt_cache_key: payload.prompt_cache_key,
     parallel_tool_calls: payload.parallel_tool_calls, include: payload.include });
   assert.deepEqual(current.upstream.map(project), old.upstream.map(project));

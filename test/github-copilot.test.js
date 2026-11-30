@@ -4,6 +4,7 @@ const { PassThrough } = require("node:stream");
 const http = require("node:http");
 const { forwardClaudeCount, getCopilotHeaders, discoverCopilotModels, listCopilotResponsesModels, loadCopilotResponsesAuth } = require("../lib/github-copilot");
 const { requestClaude } = require("../lib/pi-claude");
+const { toAnthropicResponseHeaders } = require("../lib/anthropic-pi");
 const { claudeEvents, claudeSse } = require("./helpers/claude-fixture");
 
 const auth = { token: "copilot-test-token", baseUrl: "https://api.business.githubcopilot.com" };
@@ -11,7 +12,20 @@ const loadAuth = async () => auth;
 const request = (body, options = {}) => requestClaude({ model: "claude-sonnet-5.5", messages: [], ...body }, { loadAuth,
   fetchImpl: async () => claudeSse(), ...options });
 
-test("Pi requests preserve native Claude history, request controls and Copilot headers", async () => {
+test("Claude response bridge applies the same header allowlist to Pi records and Fetch Headers", () => {
+  const upstream = { "Content-Type": "application/json", "Cache-Control": "no-store", "Retry-After": "2",
+    "X-Should-Retry": "false", "Anthropic-RateLimit-Tokens-Remaining": "9",
+    Authorization: "private", "Set-Cookie": "private", "Content-Length": "100", Connection: "keep-alive" };
+  const expected = { "content-type": "application/json", "cache-control": "no-store", "retry-after": "2",
+    "x-should-retry": "false", "anthropic-ratelimit-tokens-remaining": "9" };
+  assert.deepEqual(toAnthropicResponseHeaders(upstream), expected);
+  assert.deepEqual(toAnthropicResponseHeaders(new Headers(upstream)), expected);
+});
+
+test("Pi requests preserve native Claude history, request controls and Copilot headers", async (t) => {
+  const { loadPiModels } = require("../lib/pi-registry");
+  const models = await loadPiModels();
+  const stream = t.mock.method(models, "stream");
   const signed = { type: "thinking", thinking: "", signature: "signed-history" };
   const redacted = { type: "redacted_thinking", data: "opaque-history" };
   const image = { type: "image", source: { type: "url", url: "https://fixture.test/image.png" } };
@@ -49,6 +63,14 @@ test("Pi requests preserve native Claude history, request controls and Copilot h
       assert.ok(payload.messages.some((message) => message.content.some((block) => block.type === "image" && block.source.url === image.source.url)));
       return claudeSse();
     } });
+  assert.equal(stream.mock.callCount(), 1);
+  const [model, context, hooks] = stream.mock.calls[0].arguments;
+  assert.equal(model.provider, "github-copilot");
+  assert.equal(model.api, "anthropic-messages");
+  assert.equal(context.tools[0].name, "read");
+  assert.ok(context.messages.some((message) => message.role === "toolResult" && message.toolCallId === "toolu_1"));
+  assert.equal(typeof hooks.onPayload, "function");
+  assert.equal(typeof hooks.onProviderStreamEvent, "function");
   assert.equal(body.messages[0].content[2].signature, "");
 });
 

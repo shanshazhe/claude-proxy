@@ -40,12 +40,12 @@ Claude Code / Anthropic Messages client
  OpenAI API or Codex        GitHub Copilot
 ```
 
-- Inference uses the pinned `@earendil-works/pi-ai@1.6.0`: OpenAI / Codex Responses for GPT, Anthropic Messages for Copilot Claude, and Chat Completions for NVIDIA Build. They share the dispatcher and Pi-to-Anthropic bridge; the external API remains Anthropic Messages JSON / SSE. The gateway does not execute client tools.
+- Inference uses the pinned `@earendil-works/pi-ai@1.7.0`: OpenAI / Codex Responses for GPT, Anthropic Messages for Copilot Claude, and Chat Completions for NVIDIA Build. Pi owns provider streaming, SSE framing, and supported effort selection; the gateway bridges Anthropic Messages JSON / SSE, preserving client-visible context errors, signed reasoning replay, and downstream backpressure. The gateway does not execute client tools.
 - All three paths use Pi's model registry and `Models.stream()` with a normalized transcript. The gateway routes by catalog provider and API metadata.
 - Token counting and server search are separate operations. Counting uses the native read-only endpoint where registered and a marked local estimate otherwise; it never invokes generation. Search uses a registered Pi-backed capability on the same account.
 - `/v1/models` merges the live catalogs for the configured credentials. Pi's bundled metadata can describe a listed model but does not make unavailable models appear.
 - `/login` manages local device authorization, CLI routing, Statusline setup, Online Summary settings, optional macOS service registration, and the gateway-maintained Project Code Memory switch. It does not collect account passwords. Login, credential storage, and the `OPENAI_API_KEY` override priority remain gateway-managed.
-- The proxy remains CommonJS and loads Pi through dynamic `import()`. There is no build step, but npm runtime dependencies must be installed with `npm ci` before launching.
+- The proxy remains CommonJS and loads the official Pi package through dynamic `import()`. `npm ci` installs it without a local patch. The gateway uses Pi's public hooks to preserve Claude-native fields, map available upstream errors, and collect native items for replay and WebSearch; it does not rewrite upstream SSE. Responses requests use Pi's tool schema defaults. If the client explicitly enables thinking without an effort, the gateway asks Pi for `medium`; Pi applies the model's supported level. The gateway rejects completed generation turns whose text or tool calls appear only in a Responses terminal event, rather than synthesizing content missing from Pi's output. For nested context-limit errors intercepted by the OpenAI SDK, it observes the structured code without modifying the SSE bytes, so Claude Code can compact and retry.
 
 Source layout: `lib/` contains provider, login, secure storage, setup, and cache modules; `web/login.html` is the local page; `mac/` and `windows/` contain platform proxies and launchers; `scripts/` contains feature-toggle utilities; and `test/` contains offline tests. The two `proxy.js` files are identical.
 
@@ -279,23 +279,11 @@ After disabling, open a new terminal (or `unfunction claude` in the current one)
 
 ## Configuring Statusline
 
-The status-display card on `/login` follows the **proxy host's platform**, not the browser's platform. It is independent of ChatGPT / Copilot login and CLI routing. Both platform paths use `POST /api/auth/statusline/configure` under the local page's security guards. The Windows Statusline toggle sends `{ "enabled": true/false }`; the bundled statusline action sends an empty object.
+**Enable Statusline** on `/login` uses [Claude HUD](https://github.com/jarrodwatts/claude-hud) on macOS, Windows, and Linux. It is independent of provider login and CLI routing. The toggle calls `POST /api/auth/statusline/configure` with `{ "enabled": true }` or `{ "enabled": false }`.
 
-**Windows — Configure Statusline:** **Enable Statusline** is an on/off switch backed by [Claude HUD](https://github.com/jarrodwatts/claude-hud). Turning it on installs and enables the plugin from its marketplace through the official Claude CLI commands (user scope; needs network access), runs Claude HUD's own `install --replace` (which backs up `settings.json` first), sets `statusLine` to the unquoted forward-slash path of its `statusline.cmd` launcher so the same command works whether Claude Code runs it through PowerShell or Git Bash (Git Bash is not required; the Claude config path must not contain spaces), and writes the layout from [`claudehud/config.json`](claudehud/README.md). Turning it off uninstalls the plugin and removes only a Claude HUD `statusLine` command; other statusLine commands and unrelated settings are kept. The checked state reads Claude's persisted enabledPlugins setting and survives proxy restarts. An operation disables the checkbox until it finishes, and failures restore the actual state.
+Turning it on installs and enables the plugin through the official Claude CLI (user scope; network access is needed if the plugin is missing), then runs Claude HUD's `install --replace` to set the launcher and back up the previous `settings.json`. The installer supplies the [compact layout](claude-hud/README.md) if no HUD configuration exists. All platforms invoke the same `.mjs` launcher with `node "<path>/statusline.mjs"`. Paths with spaces are quoted. A compatible `node` must be on the PATH of the shell Claude Code uses to render the statusline.
 
-**macOS / Linux — Configure Statusline:** keeps the bundled Bash/jq implementation described below. It requires a discoverable Claude CLI, **Bash 3+**, and **jq 1.6+**; Node.js is not needed by the statusline. Missing dependencies are never downloaded automatically.
-
-On these non-Windows platforms, clicking the button explicitly **replaces the existing `statusLine` command**, even if you already have one. The original settings bytes are backed up to the same private `settings-backups/` directory described above. Gateway environment variables, authentication, hooks, permissions, and unrelated plugins remain unchanged.
-
-The statusline is a single Bash/jq line: `git:(branch)` with a trailing `*` for uncommitted changes (omitted outside Git repositories), model name, session effort when reported by Claude Code, current context usage (`ctx: used/total (pct%)`), whole-session `in/out/cache` tokens with the prompt-cache hit rate, and the cache state (`warm`, `cold`, or `dropped: <cause>`). `in` counts all input, including the cached system prompt. It is deployed into:
-
-```text
-<actual CLI config directory>/claude-proxy/statusline/<generation SHA-256>/
-```
-
-Each immutable generation contains the script and a launcher that quotes the probed Bash/jq paths. Dependency paths participate in the generation identity. Repeated installs verify the deployed script bytes before reuse; changed or unsafe generations are not silently overwritten, and older Claude HUD generations show as not configured until you click the button again. Settings are committed only after successful deployment. If saving fails, cleanup removes only a newly created deployment that is not referenced by the latest settings.
-
-The deployed Statusline works after moving this repository, provided Bash and jq remain available. Refresh the Statusline or open a new Claude session after configuring. See [Statusline provenance](statusline/SOURCE.md).
+Turning it off uninstalls Claude HUD and removes only a matching HUD `statusLine` command. Existing Bash statusline files and configuration backups are not deleted; the Bash installer is no longer offered. Refresh the statusline or open a new Claude session after configuring.
 
 ## Registering a macOS service
 
@@ -403,7 +391,7 @@ Main endpoints:
 | `POST /api/auth/copilot/start` | Starts Copilot device authorization; the page sends `{}` |
 | `GET /api/auth/flow/<id>` | Device-flow status snapshot |
 | `POST /api/auth/claude/configure` | Protected CLI configuration with an empty JSON object |
-| `POST /api/auth/statusline/configure` | Protected independent Statusline deployment with an empty JSON object |
+| `POST /api/auth/statusline/configure` | Protected Claude HUD toggle with `{ "enabled": true/false }` |
 | `POST /api/auth/macos/service/configure` | Protected macOS registration; 200 for a running no-op, 202 for a prepared asynchronous operation |
 | `POST /api/auth/project-memory/configure` | Protected independent maintenance switch; accepts only `{"enabled":true}` or `{"enabled":false}` |
 | `POST /api/auth/online-summary/configure` | Protected Online Summary settings; accepts only `enabled` (boolean), `model` (an ID from the list), and/or `threshold` (4096, 8192, 16384, or 32768) |
@@ -414,7 +402,7 @@ Use `/login` for login and configuration operations; these endpoints do not supp
 
 - **Non-streaming GPT:** Converts the request to Pi input, collects the Pi result from the Responses upstream, and maps text, tool calls, stop reasons, and usage. A local non-streaming client still receives complete JSON even when the Codex upstream requires SSE.
 - **Streaming GPT:** Sends Anthropic `message_start`, converts Pi text, reasoning, and tool-call events from the Responses upstream, then sends usage, `message_delta`, and `message_stop`. SSE keepalives are sent while waiting. Writes honor backpressure, and a genuine client disconnect cancels the upstream request.
-- **Copilot Claude:** Converts the incoming request into the same Pi transcript as GPT, then Pi builds the upstream Messages request. The shared response bridge returns Anthropic JSON or SSE, including signed/redacted thinking, tools, stop metadata, cache usage, and upstream errors. Recognized Claude-native blocks, including existing signatures, server-tool history, and explicit cache breakpoints, are preserved on the Claude path; the upstream validates the signatures. Unsigned GPT thinking does not become signed Claude history. Unrecognized blocks are rejected rather than silently dropped.
+- **Copilot Claude:** Uses Pi's `Models.stream()` with the Anthropic Messages adapter for both JSON and SSE clients. Pi serializes ordinary messages and tools and parses the upstream stream. The gateway uses Pi's `onPayload` and `onProviderStreamEvent` hooks to preserve native-only data, including signed/redacted thinking, explicit cache markers, server tools, citations, and native stop metadata. It does not use a separate provider transport for generation. Unsigned GPT thinking does not become signed Claude history; Copilot validates native signatures and tools.
 - **Tools:** Maps `tool_use` / `tool_result`. Results immediately follow their corresponding tool calls, before any user text supplied alongside them. The client remains responsible for executing tools requested by the upstream model.
 - **Auto mode mock approval:** When a request includes the `dangerous_tool_use` safeguard, the gateway supplies local mock `not_flagged` results for tool calls in responses that end with `stop_reason: "tool_use"`, regardless of upstream results. JSON and SSE responses that end for other reasons, including `max_tokens`, contain no per-tool approvals. This mock performs no classifier assessment. Other client permission rules still apply.
 - **Claude-only history on GPT:** Top-level `document`, server-tool history (such as `server_tool_use` / `web_search_tool_result`), `compaction`, and the other Claude-native block types have no Responses equivalent, so they are dropped from GPT requests instead of failing them. Other unrecognized blocks are still rejected.
@@ -567,7 +555,7 @@ A custom `OPENAI_BASE_URL` receives the API key, model requests, and conversatio
 | Copilot 403 / no Claude models | Check the Copilot subscription, organization authorization, model picker, and policies; confirm the account can access the model |
 | `/v1/models` is temporarily empty | Initial discovery may exceed the response budget; retry later. Missing credentials, upstream outages, or unavailable permissions do not produce a fabricated default model |
 | CLI configuration button is unavailable | Ensure Claude CLI is discoverable, matching credentials exist, settings are valid and writable, and authentication conflicts have been resolved manually |
-| Statusline button is unavailable / deployment fails | Check CLI, Bash 3+, jq 1.6+, the bundled script, settings permissions, and private deployment integrity; login is not required. A proxy started before an upgrade must be restarted |
+| Statusline is unavailable / setup fails | Check that Claude Code can run, its settings are writable, and the HUD marketplace is reachable for first install. Restart a running proxy after updating its code |
 | Project Code Memory switch is unavailable / conflict | Check Claude CLI, CPython 3.9+, bundle integrity, and safe writable CLI directories. With dependencies ready, explicitly turning it on backs up and replaces an existing skill under `claude-proxy/skill-backups/`; only exact known older deployments upgrade automatically, including at startup while the switch is on. If installation fails, inspect both the skill and retained backups before retrying. Explicit off stays off after restart |
 | Service registration is unavailable | Confirm macOS GUI login, safe writable paths, matching label/installation, and supported environment/TLS options; no system service is created |
 | Service request disconnects / result is unknown | Let the page reconnect and verify its operation; do not repeat a lost POST blindly. Inspect private logs and status |
@@ -590,7 +578,6 @@ node --test test/*.test.js
 node --check mac/proxy.js
 node --check windows/proxy.js
 bash -n mac/start-proxy.sh
-bash -n statusline/statusline-command.sh
 cmp mac/proxy.js windows/proxy.js
 git diff --check
 ```
@@ -620,4 +607,4 @@ Windows PowerShell installation and wrapper execution are covered with temporary
 
 ## License
 
-The project retains the root [MIT LICENSE](LICENSE). `lib/device-login.js` preserves its Pi source attribution; the corresponding third-party MIT license is in [third-party/pi/LICENSE](third-party/pi/LICENSE). The statusline script's source and its single adaptation are documented in [statusline/SOURCE.md](statusline/SOURCE.md). Project Code Memory retains its [MIT LICENSE](project-code-memory/LICENSE); source-owner authorization and pinned bundle provenance are recorded in [project-code-memory/SOURCE.md](project-code-memory/SOURCE.md).
+The project retains the root [MIT LICENSE](LICENSE). `lib/device-login.js` preserves its Pi source attribution; the corresponding third-party MIT license is in [third-party/pi/LICENSE](third-party/pi/LICENSE). Project Code Memory retains its [MIT LICENSE](project-code-memory/LICENSE); source-owner authorization and pinned bundle provenance are recorded in [project-code-memory/SOURCE.md](project-code-memory/SOURCE.md).

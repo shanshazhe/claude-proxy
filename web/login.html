@@ -144,14 +144,7 @@
       <button id="coding-discipline-install" type="button" disabled>Install Coding Discipline</button>
     </section>
 
-    <section id="statusline-card" class="card" aria-labelledby="statusline-heading" hidden>
-      <h2 id="statusline-heading">Configure Statusline</h2>
-      <p>Replaces the current statusLine command, backing it up, and keeps unrelated plugins unchanged. Requires Claude CLI, Bash 3+, and jq 1.6+; login is not required.</p>
-      <p id="statusline-status" class="status" role="status" aria-live="polite">Loading configuration status…</p>
-      <button id="statusline-configure" type="button" disabled>Configure Statusline</button>
-    </section>
-
-    <section id="hud-card" class="card" aria-labelledby="hud-heading" hidden>
+    <section id="hud-card" class="card" aria-labelledby="hud-heading">
       <h2 id="hud-heading">Configure Statusline</h2>
       <p>Installs Claude HUD from its plugin marketplace and uses it as the statusline. Requires Claude CLI; login is not required.</p>
       <label class="toggle" for="hud-install"><input id="hud-install" type="checkbox" disabled> Enable Statusline</label>
@@ -237,11 +230,7 @@
         setMessage(document.getElementById("chatgpt-status"), chatgpt.configured ? "ChatGPT is configured." : "ChatGPT is not configured yet.", chatgpt.configured ? "success" : "");
       }
       renderSetupStatus("cli", status.claudeCli || {});
-      const hud = status.statusline?.kind === "claude-hud";
-      document.getElementById("hud-card").hidden = !hud;
-      document.getElementById("statusline-card").hidden = hud;
-      if (hud) renderHudStatus(status.statusline);
-      else renderSetupStatus("statusline", status.statusline || {});
+      renderHudStatus(status.statusline || {});
       renderProjectMemory(status.projectMemory || {});
       renderCodingDiscipline(status.codingDiscipline || {});
       renderOnlineSummary(status.onlineSummary || {});
@@ -615,10 +604,8 @@
         renderAuthStatus(status);
       } catch (_) {
         if (version !== statusVersion) return;
-        for (const name of ["cli", "statusline"]) {
-          document.getElementById(`${name}-configure`).disabled = true;
-          setMessage(document.getElementById(`${name}-status`), "Unable to load status. Make sure the local service is running, then try again.", "error");
-        }
+        document.getElementById("cli-configure").disabled = true;
+        setMessage(document.getElementById("cli-status"), "Unable to load status. Make sure the local service is running, then try again.", "error");
         for (const id of ["chatgpt-status", "copilot-status"]) {
           setMessage(document.getElementById(id), "Unable to load status. Make sure the local service is running, then try again.", "error");
         }
@@ -779,7 +766,6 @@
 
     document.getElementById("nvidia-save").addEventListener("click", () => saveNvidiaKey());
     document.getElementById("cli-configure").addEventListener("click", () => configureSetup("cli", "/api/auth/claude/configure"));
-    document.getElementById("statusline-configure").addEventListener("click", () => configureSetup("statusline", "/api/auth/statusline/configure"));
     document.getElementById("hud-install").addEventListener("change", installHud);
     document.getElementById("online-summary-enabled").addEventListener("change", () =>
       saveOnlineSummary({ enabled: document.getElementById("online-summary-enabled").checked }));

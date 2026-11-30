@@ -10,15 +10,20 @@ function fixture(t, options = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "claude-setup-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const settingsFile = path.join(root, "settings.json");
-  const state = { auth: { openai: { type: "api_key", key: "test-key" } }, probes: 0, catalogs: 0, deployed: 0, cleaned: 0 };
+  const state = { auth: { openai: { type: "api_key", key: "test-key" } }, probes: 0, catalogs: 0, hudChanges: 0 };
   const store = { readAuth: () => state.auth };
-  const installer = { validateBundle() {}, deploy() { state.deployed++; return { command: "test-statusline-command", created: true }; },
-    cleanup() { state.cleaned++; }, isConfigured: (statusLine) => statusLine?.command === "test-statusline-command" };
-  const base = { configRoot: root, env: {}, store, installer, platform: "darwin",
-    probe: async () => { state.probes++; return { cli: true, bash: "/bin/bash", jq: "/bin/jq", node: process.execPath }; },
+  const hudCommand = `node "${path.join(root, "plugins", "claude-hud", "statusline.mjs")}"`;
+  const hudInstaller = { async configure(_deps, enabled) {
+    state.hudChanges++;
+    const current = fs.existsSync(settingsFile) ? JSON.parse(fs.readFileSync(settingsFile, "utf8")) : {};
+    fs.writeFileSync(settingsFile, JSON.stringify({ ...current, statusLine: { type: "command", command: hudCommand } }));
+    return { success: true, enabled };
+  } };
+  const base = { configRoot: root, env: {}, store, hudInstaller, platform: "darwin",
+    probe: async () => { state.probes++; return { cli: true, claudeCommand: { file: "claude", args: [] } }; },
     getGptModels: async () => { state.catalogs++; return { data: [{ id: "gpt-test", owned_by: "openai", api: "openai-responses" }] }; } };
   const setup = createClaudeSetup({ ...base, ...options });
-  return { root, settingsFile, state, base, setup, read: () => JSON.parse(fs.readFileSync(settingsFile, "utf8")),
+  return { root, settingsFile, state, base, setup, hudCommand, read: () => JSON.parse(fs.readFileSync(settingsFile, "utf8")),
     write: (value) => fs.writeFileSync(settingsFile, typeof value === "string" ? value : JSON.stringify(value)) };
 }
 test("Configure Claude CLI accepts NVIDIA-only setup without saving a key or model", async (t) => {
@@ -59,7 +64,7 @@ test("GPT post-login capacity sync saves the largest valid GPT window with an ex
   assert.deepEqual(await setup.syncGptContextCapacity(), { success: true, tokens: 1200000 });
   assert.deepEqual(f.read(), { ...original, env: { ...original.env, CLAUDE_CODE_MAX_CONTEXT_TOKENS: "1200000" } });
   assert.equal(f.state.probes, 0);
-  assert.equal(f.state.deployed, 0);
+  assert.equal(f.state.hudChanges, 0);
   const backups = path.join(f.root, "claude-proxy", "settings-backups");
   const names = fs.readdirSync(backups);
   assert.equal(names.length, 1);
@@ -181,13 +186,13 @@ test("GPT capacity sync serializes with web-button writes and preserves explicit
   f.write({ env: { KEEP: "yes", CLAUDE_CODE_SUBAGENT_MODEL: "opus", CLAUDE_CODE_SUBAGENT_MODEL_FORCE: "0" } });
   const second = createClaudeSetup({ ...f.base,
     getGptModels: async () => ({ data: [{ id: "gpt-test", owned_by: "openai", api: "openai-responses", context_window: 872000 }] }) });
-  await Promise.all([f.setup.configureCli(), second.syncGptContextCapacity(), second.configureStatusline()]);
+  await Promise.all([f.setup.configureCli(), second.syncGptContextCapacity(), second.configureStatusline(true)]);
   assert.equal(f.read().env.KEEP, "yes");
   assert.equal(f.read().env.ANTHROPIC_BASE_URL, "http://localhost:8082");
   assert.equal(f.read().env.CLAUDE_CODE_SUBAGENT_MODEL, "opus");
   assert.equal(f.read().env.CLAUDE_CODE_SUBAGENT_MODEL_FORCE, "0");
   assert.equal(f.read().env.CLAUDE_CODE_MAX_CONTEXT_TOKENS, "872000");
-  assert.equal(f.read().statusLine.command, "test-statusline-command");
+  assert.equal(f.read().statusLine.command, f.hudCommand);
 });
 
 for (const platform of ["darwin", "win32"]) {
@@ -241,7 +246,7 @@ test("CLI configuration keeps routing and reports a safe notice when capacity la
     assert.match(result.notice, /context capacity could not be enabled/i);
     assert.doesNotMatch(result.notice, /private-/);
     assert.equal(calls, 1);
-    await f.setup.configureStatusline();
+    await f.setup.configureStatusline(true);
     assert.equal(calls, 1);
     f.state.auth = {};
     await assert.rejects(f.setup.configureCli(), { setupCode: "no-credentials" });
@@ -256,7 +261,7 @@ test("read-only status uses cached probes, never models or configuration writes,
   assert.equal(status.claudeCli.ready, false);
   assert.match(status.claudeCli.reason, /credential/);
   assert.equal(status.statusline.ready, true);
-  assert.equal(f.state.deployed, 0);
+  assert.equal(f.state.hudChanges, 0);
   await f.setup.getStatus();
   assert.equal(f.state.probes, 1);
   assert.equal(f.state.catalogs, 0);
@@ -302,7 +307,7 @@ for (const value of ["invalid-private-content", "[]", "null", '{"env":[]}', '{"e
     const f = fixture(t); f.write(value);
     assert.equal((await f.setup.getStatus()).claudeCli.ready, false);
     await assert.rejects(f.setup.configureCli(), /Settings/);
-    await assert.rejects(f.setup.configureStatusline(), /Settings/);
+    await assert.rejects(f.setup.configureStatusline(true), /Settings/);
     assert.equal(f.state.catalogs, 0);
     assert.equal(fs.readFileSync(f.settingsFile, "utf8"), value);
   });
@@ -427,87 +432,6 @@ test("custom actual config root writes only the selected CLI root", async (t) =>
   assert.equal(fs.existsSync(f.settingsFile), false);
 });
 
-test("two buttons and distinct services serialize latest-settings merges", async (t) => {
-  const f = fixture(t); f.write({ env: { KEEP: "yes" } });
-  const second = createClaudeSetup(f.base);
-  await Promise.all([f.setup.configureCli(), second.configureStatusline()]);
-  assert.equal(f.read().env.ANTHROPIC_BASE_URL, "http://localhost:8082");
-  assert.equal(f.read().env.KEEP, "yes");
-  assert.equal(f.read().statusLine.command, "test-statusline-command");
-  assert.equal((await f.setup.getStatus()).statusline.configured, true);
-});
-
-test("save failure leaves original bytes and cleans only this statusline deployment", async (t) => {
-  const f = fixture(t); f.write({ statusLine: { command: "original" } });
-  const bytes = fs.readFileSync(f.settingsFile);
-  const setup = createClaudeSetup({ ...f.base, fsImpl: { ...fs, renameSync() { throw new Error("private-failure"); } } });
-  await assert.rejects(setup.configureStatusline(), /Existing settings were kept/);
-  assert.deepEqual(fs.readFileSync(f.settingsFile), bytes);
-  assert.equal(f.state.cleaned, 1);
-  assert.equal(fs.readdirSync(f.root).some((name) => name.endsWith(".tmp")), false);
-  const failed = createClaudeSetup({ ...f.base, installer: { ...f.base.installer, deploy() { throw new Error("private-deployment"); } } });
-  await assert.rejects(failed.configureStatusline(), /deploy/);
-  assert.deepEqual(fs.readFileSync(f.settingsFile), bytes);
-});
-
-test("custom actual config root and statusline leave routing untouched", async (t) => {
-  const f = fixture(t);
-  f.state.auth = {};
-  const custom = path.join(f.root, "custom cli");
-  const setup = createClaudeSetup({ ...f.base, configRoot: custom, env: { CLAUDE_CONFIG_DIR: custom } });
-  assert.match((await setup.getStatus()).statusline.notice, /CLAUDE_CONFIG_DIR/);
-  await setup.configureStatusline();
-  const saved = JSON.parse(fs.readFileSync(path.join(custom, "settings.json"), "utf8"));
-  assert.equal(saved.env, undefined);
-  assert.equal(fs.existsSync(f.settingsFile), false);
-});
-
-test("real bundled statusline setup is independent, idempotent and preserves reused deployments on save failure", async (t) => {
-  const f = fixture(t);
-  // 在 Windows 测试机上仍使用能转换本机路径的 launcher，后端分支显式固定为非 Windows。
-  const installer = require("../lib/statusline-install").createStatuslineInstaller({ configRoot: f.root });
-  const setup = createClaudeSetup({ ...f.base, installer });
-  f.state.auth = {};
-  await setup.configureStatusline();
-  const first = f.read();
-  assert.equal(first.env, undefined);
-  assert.equal((await setup.getStatus()).statusline.configured, true);
-  await setup.configureStatusline();
-  assert.deepEqual(f.read(), first);
-  const root = path.join(f.root, "claude-proxy", "statusline");
-  assert.equal(fs.readdirSync(root).length, 1);
-  f.write({ statusLine: { type: "command", command: "other-personal-script" } });
-  const failing = createClaudeSetup({ ...f.base, installer, fsImpl: { ...fs, renameSync() { throw new Error("save failure"); } } });
-  await assert.rejects(failing.configureStatusline(), /Existing settings were kept/);
-  assert.equal(fs.readdirSync(root).length, 1);
-  assert.equal(f.read().statusLine.command, "other-personal-script");
-});
-
-test("Statusline backs up exact bytes and preserves unrelated configuration without credentials", async (t) => {
-  const f = fixture(t);
-  f.state.auth = {};
-  const original = Buffer.from('﻿{ "env": {"KEEP":"yes"}, "statusLine":{"type":"command","command":"old"}, "enabledPlugins":{"other":true}, "apiKeyHelper":"untouched" }\n');
-  fs.writeFileSync(f.settingsFile, original);
-  await f.setup.configureStatusline();
-  assert.deepEqual(f.read().env, { KEEP: "yes" });
-  assert.deepEqual(f.read().enabledPlugins, { other: true });
-  assert.equal(f.read().apiKeyHelper, "untouched");
-  const backups = path.join(f.root, "claude-proxy", "settings-backups");
-  assert.deepEqual(fs.readFileSync(path.join(backups, fs.readdirSync(backups)[0])), original);
-  assert.equal(f.state.catalogs, 0);
-});
-
-test("failed settings commit retains a deployment referenced by an external latest edit", async (t) => {
-  const f = fixture(t); f.write({ before: true });
-  const setup = createClaudeSetup({ ...f.base, fsImpl: { ...fs, writeFileSync(file, ...args) {
-    fs.writeFileSync(file, ...args);
-    if (file.endsWith(".tmp")) f.write({ external: true, statusLine: { type: "command", command: "test-statusline-command" } });
-  } } });
-  await assert.rejects(setup.configureStatusline(), /changed during configuration/);
-  assert.equal(f.state.cleaned, 0);
-  assert.equal(f.read().external, true);
-});
-
 test("version probes reject old Bash/jq/Node without shell or automatic installation", async () => {
   for (const [bashVersion, jqVersion, nodeVersion, expected] of [
     ["2.9", "1.6", "18.0", [false, true, true]],
@@ -551,7 +475,7 @@ test("Windows HUD status survives setup recreation and reflects removal from Cla
   fs.writeFileSync(registry, JSON.stringify({ version: 2, plugins: {
     "claude-hud@claude-hud": [{ scope: "user", installPath: "managed-by-claude" }]
   } }));
-  const create = () => createClaudeSetup({ ...f.base, platform: "win32" });
+  const create = () => createClaudeSetup({ ...f.base, platform: "win32", hudInstaller: undefined });
   const first = create();
   const restarted = create();
   assert.equal((await first.getStatus()).statusline.installed, true);
@@ -604,24 +528,6 @@ test("CLI-only Windows probe does not run Bash, jq or Node version checks", asyn
     } })();
   assert.equal(deps.cli, true);
   assert.deepEqual(deps.claudeCommand, { file: "C:\\tools\\claude.exe", args: [] });
-});
-
-test("missing CLI/dependencies and invalid bundles gate statusline without deploying", async (t) => {
-  const f = fixture(t);
-  for (const missing of ["cli", "bash", "jq"]) {
-    const deps = { cli: true, bash: "/bash", jq: "/jq", node: process.execPath, [missing]: null };
-    const setup = createClaudeSetup({ ...f.base, probe: async () => deps });
-    assert.equal((await setup.getStatus()).statusline.ready, false);
-    await assert.rejects(setup.configureStatusline(), /Install|Bash/);
-  }
-  const setup = createClaudeSetup({ ...f.base, installer: { validateBundle() { throw new Error("private-path"); } } });
-  await assert.rejects(setup.configureStatusline(), (error) => {
-    assert.equal(setupFailure(error).status, 503);
-    assert.ok(!JSON.stringify(setupFailure(error)).includes("private-path"));
-    return true;
-  });
-  assert.equal(f.state.deployed, 0);
-  assert.equal(fs.existsSync(f.settingsFile), false);
 });
 
 test("probe uses bounded shell-free fixed arguments, common install locations and sanitized outputs", async () => {

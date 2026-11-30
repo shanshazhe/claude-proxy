@@ -15,7 +15,7 @@ function pageHarness(_unused, { status, configure, requestImpl, fastWait = false
   });
   const element = (id) => {
     if (!elements.has(id)) elements.set(id, Object.assign(newElement(), {
-      disabled: ["cli-configure", "statusline-configure", "hud-install", "macos-service-configure", "project-memory-enabled", "coding-discipline-install"].includes(id)
+      disabled: ["cli-configure", "hud-install", "macos-service-configure", "project-memory-enabled", "coding-discipline-install"].includes(id)
     }));
     return elements.get(id);
   };
@@ -144,7 +144,7 @@ test("Project Code Memory blocks duplicate changes, permits off during conflict,
   const cliMessage = page.element("cli-status").textContent;
   const toggle = page.element("project-memory-enabled"); assert.equal(toggle.disabled, false); assert.equal(toggle.checked, true);
   toggle.checked = false; const first = toggle.listeners.change(); assert.equal(toggle.disabled, true); await toggle.listeners.change();
-  assert.equal(page.element("statusline-configure").disabled, false);
+  assert.equal(page.element("hud-install").disabled, false);
   assert.equal(page.requests.filter((r) => r.url.endsWith("/project-memory/configure")).length, 1); finish(); await first;
   assert.equal(toggle.checked, false);
   assert.equal(page.element("cli-status").textContent, cliMessage);
@@ -202,7 +202,7 @@ test("macOS service UI polls verified identity and recovers nonce without execut
   const html = fs.readFileSync(path.join(__dirname, "../web/login.html"), "utf8");
   assert.match(html, /id="macos-service-card"[^>]*hidden/);
   assert.match(html, /id="macos-service-configure"[^>]*disabled/);
-  assert.match(html, /id="statusline-configure"[^>]*disabled/);
+  assert.match(html, /id="hud-install"[^>]*disabled/);
   assert.match(html, /service\.operation\?\.id !== operationId/);
   assert.match(html, /service\.instance\.installationId !== installationId/);
   assert.match(html, /new DOMParser\(\)\.parseFromString\(html, "text\/html"\)/);
@@ -249,7 +249,7 @@ test("service registration has independent busy state, prevents duplicate POSTs,
   await page.element("macos-service-configure").listeners.click();
   assert.equal(page.element("macos-service-configure").disabled, true);
   assert.equal(page.element("cli-configure").disabled, false);
-  assert.equal(page.element("statusline-configure").disabled, false);
+  assert.equal(page.element("hud-install").disabled, false);
   assert.doesNotMatch(page.element("macos-service-status").textContent, /running and registered/);
   finishPost(response({ accepted: true, operationId: "op-1", state: "pending" }, 202));
   await first;
@@ -270,7 +270,7 @@ test("already registered no-op and fixed backend errors keep independent persist
   fails = true;
   await page.element("macos-service-configure").listeners.click();
   assert.match(page.element("macos-service-status").textContent, /environment override/);
-  assert.match(page.element("statusline-status").textContent, /Ready/);
+  assert.equal(page.element("hud-status").textContent, "Off.");
 });
 
 for (const lostPost of [false, true]) {
@@ -357,7 +357,7 @@ test("credentials gate CLI, authorization updates readiness, and status failure 
   assert.equal(page.element("cli-configure").disabled, true);
 });
 
-test("Windows HUD checkbox stays editable when enabled and prevents duplicate changes", async () => {
+test("HUD checkbox stays editable when enabled and prevents duplicate changes", async () => {
   let enabled = false;
   let finish;
   const page = pageHarness(null, { status: () => ({ statusline: { kind: "claude-hud", ready: true, installed: true, enabled } }),
@@ -366,8 +366,6 @@ test("Windows HUD checkbox stays editable when enabled and prevents duplicate ch
       resolve(response({ success: true, enabled, message: enabled ? "Statusline is on." : "Statusline is off." }));
     }; }) });
   await page.refresh();
-  assert.equal(page.element("hud-card").hidden, false);
-  assert.equal(page.element("statusline-card").hidden, true);
   const toggle = page.element("hud-install");
   assert.equal(toggle.disabled, false);
   assert.equal(toggle.checked, false);
@@ -390,13 +388,12 @@ test("Windows HUD checkbox stays editable when enabled and prevents duplicate ch
   assert.equal(page.element("hud-status").textContent, "Statusline is off.");
   const html = fs.readFileSync(path.join(__dirname, "../web/login.html"), "utf8");
   const card = html.match(/<section id="hud-card"[\s\S]*?<\/section>/)[0];
+  assert.doesNotMatch(html, /id="statusline-card"|id="statusline-configure"/);
   assert.match(card, /<h2 id="hud-heading">Configure Statusline<\/h2>/);
   assert.match(card, /type="checkbox" disabled> Enable Statusline<\/label>/);
   assert.match(card, /<p>Installs Claude HUD from its plugin marketplace and uses it as the statusline\. Requires Claude CLI; login is not required\.<\/p>/);
   assert.doesNotMatch(card, /Bash|jq|ccusage|ccstatusline|Node\.js|Replaces|reload-plugins|config\.undo/);
-  const statusline = html.match(/<section id="statusline-card"[\s\S]*?<\/section>/)[0];
-  assert.match(statusline, /Replaces the current statusLine command, backing it up, and keeps unrelated plugins unchanged\. Requires Claude CLI, Bash 3\+, and jq 1\.6\+; login is not required\./);
-  assert.match(statusline, /<button id="statusline-configure" type="button" disabled>Configure Statusline<\/button>/);
+
 });
 
 test("HUD missing CLI disables its checkbox and install failures allow retry", async () => {
@@ -433,19 +430,19 @@ test("parallel setup buttons keep independent busy, success and fixed backend er
   const page = pageHarness(async () => [], { configure: (url) => new Promise((resolve) => pending.set(url, resolve)) });
   await new Promise((resolve) => setImmediate(resolve));
   const cli = page.element("cli-configure").listeners.click();
-  const statusline = page.element("statusline-configure").listeners.click();
-  await page.element("statusline-configure").listeners.click();
-  assert.equal(page.element("statusline-configure").dataset.busy, "true");
+  const toggle = page.element("hud-install");
+  toggle.checked = true;
+  const statusline = toggle.listeners.change();
+  await toggle.listeners.change();
+  assert.equal(toggle.disabled, true);
   assert.equal(page.element("cli-configure").dataset.busy, "true");
-  pending.get("http://localhost:8082/api/auth/statusline/configure")(response({ success: true, message: "Statusline done." }));
+  pending.get("http://localhost:8082/api/auth/statusline/configure")(response({ success: true, enabled: true, message: "Statusline done." }));
   await statusline;
-  assert.match(page.element("statusline-status").textContent, /next refresh or new session/);
   assert.equal(page.element("cli-configure").dataset.busy, "true");
   pending.get("http://localhost:8082/api/auth/claude/configure")(response({ error: "Handle authentication conflicts first." }, 409));
   await cli;
-  assert.match(page.element("statusline-status").textContent, /Statusline done/);
-  assert.equal(page.requests.filter((request) => request.options.method === "POST").length, 2);
-  assert.ok(page.requests.filter((request) => request.options.method === "POST").every((request) => request.options.body === "{}"));
+  assert.match(page.element("hud-status").textContent, /Statusline done/);
+  assert.deepEqual(page.requests.filter((request) => request.options.method === "POST").map((request) => JSON.parse(request.options.body)), [{}, { enabled: true }]);
 });
 
 for (const mismatch of ["operation", "installation", "socket"]) {
