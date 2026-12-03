@@ -5,6 +5,23 @@ const os = require("os");
 const path = require("path");
 const { createCredentialStore } = require("../lib/credential-store");
 
+test("NVIDIA keys can be reordered and a rate-limited key demoted to the end", (t) => {
+  const { store } = fixture(t);
+  store.saveNvidiaKey("nvapi-a");
+  store.saveNvidiaKey("nvapi-b");
+  store.saveNvidiaKey("nvapi-c");
+  const ids = () => store.readAuth().nvidia.keys.map(({ id }) => id);
+  const [a, b, c] = ids();
+  assert.equal(store.reorderNvidiaKeys([c, a, b]), true);
+  assert.deepEqual(ids(), [c, a, b]);
+  assert.equal(store.reorderNvidiaKeys([c, a, b]), false);
+  assert.equal(store.reorderNvidiaKeys([a]), false);
+  assert.equal(store.demoteNvidiaKey("nvapi-a"), true);
+  assert.deepEqual(ids(), [c, b, a]);
+  assert.equal(store.demoteNvidiaKey("nvapi-a"), false);
+  assert.equal(store.demoteNvidiaKey("nvapi-missing"), false);
+});
+
 test("store construction and import without an explicit source leave disk untouched", (t) => {
   const { repository, store } = fixture(t);
   const source = path.join(repository, "auth.json");

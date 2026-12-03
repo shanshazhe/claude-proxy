@@ -93,6 +93,19 @@ test("catalog does not duplicate existing provider namespaces", () => {
   ]);
 });
 
+test("inkling NVIDIA models get a presentation-only [1m] in /model", () => {
+  const original = { data: [
+    { id: "nvidia/inkling-2-flash", owned_by: "nvidia", context_window: 262144 },
+    { id: "nvidia/nemotron-3.5-super-vl-120b-a12b", owned_by: "nvidia", context_window: 262144 }
+  ] };
+  const entries = toGatewayModels(original).data;
+  assert.equal(entries[0].id, "anthropic/nvidia/inkling-2-flash[1m]");
+  assert.equal(entries[0].display_name, "nvidia/inkling-2-flash[1m]");
+  assert.equal(entries[0].context_window, 262144);
+  assert.equal(entries[1].id, "anthropic/nvidia/nemotron-3.5-super-vl-120b-a12b");
+  assert.equal(original.data[0].id, "nvidia/inkling-2-flash");
+});
+
 test("catalog limits override family names and stale 1M suffixes without mutation", () => {
   const model = (id, tokens) => ({ id, capabilities: { limits: { max_context_window_tokens: tokens } } });
   const original = { data: [model("gpt-6.1-sol[1m]", 500000), model("claude-haiku-4.5", 200000), model("gpt-6-luna", 1000000),

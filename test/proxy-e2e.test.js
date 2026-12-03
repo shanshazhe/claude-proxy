@@ -338,5 +338,16 @@ for (const platform of ["mac", "windows"]) {
     assert.equal((await off.json()).enabled, false);
     assert.equal(JSON.parse(fs.readFileSync(settingsFile, "utf8")).statusLine, undefined);
     assert.deepEqual(hudCalls, [true, false]);
+
+    const settings = JSON.parse(fs.readFileSync(settingsFile, "utf8"));
+    settings.permissions = { allow: ["Read"], deny: ["WebFetch"] };
+    const settingsBeforeWebAccess = Buffer.from(JSON.stringify(settings, null, 2) + "\n");
+    fs.writeFileSync(settingsFile, settingsBeforeWebAccess);
+    for (const enabled of [true, false]) {
+      const result = await fetch(base + "/api/auth/web-access/configure", { method: "POST", headers, body: JSON.stringify({ enabled }) });
+      assert.equal(result.status, 200);
+      assert.equal((await result.json()).enabled, enabled);
+      assert.deepEqual(fs.readFileSync(settingsFile), settingsBeforeWebAccess, "Web Access must not modify settings.json");
+    }
   });
 }
