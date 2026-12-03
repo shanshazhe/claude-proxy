@@ -19,6 +19,7 @@ const { createMacosService } = require("../lib/macos-service");
 const { createProjectMemoryInstaller } = require("../lib/project-memory-install");
 const { createClaudeLauncherInstaller } = require("../lib/claude-launcher-install");
 const { createCodingDisciplineInstaller } = require("../lib/coding-discipline-install");
+const { createWebAccessInstaller } = require("../lib/web-access-install");
 const { createProjectMemoryGateway } = require("../lib/project-memory-gateway");
 const { createProjectMemoryMaintainer } = require("../lib/project-memory-maintainer");
 
@@ -564,7 +565,7 @@ async function answerWebSearch(anthropicBody, search, model, requestId, res, cap
     return;
   }
   if (!capabilities.search) {
-    sendJsonError(res, 400, `Built-in web search is not supported for model ${model || "(missing)"}`);
+    sendJsonError(res, 400, `Built-in web search is blocked for model ${model || "(missing)"}. Use the Web Access MCP web_search tool instead.`);
     return;
   }
   const control = {};
@@ -608,6 +609,7 @@ const authRouter = createAuthRouter({
   macosService,
   projectMemory: projectMemoryInstaller,
   codingDiscipline: createCodingDisciplineInstaller({ configRoot: getClaudeConfigRoot() }),
+  webAccess: createWebAccessInstaller({ configRoot: getClaudeConfigRoot() }),
   store: credentialStore,
   setup: claudeSetup,
   summarySettings: createSummarySettings({ getDefaultModel: summaryModel.getDefaultModel, listModels: summaryModel.listModels,

@@ -1,3 +1,4 @@
 /project-code-memory/** text eol=lf
 /coding-discipline/** text eol=lf
 *.sh text eol=lf
+/web-access/** text eol=lf

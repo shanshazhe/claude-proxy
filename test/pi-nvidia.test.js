@@ -17,12 +17,14 @@ const base = "https://integrate.api.nvidia.com/v1";
 const key = "fixture-nvidia-key";
 const glm = "z-ai/glm-5.3-flash";
 const nemotron = "nvidia/nemotron-3.5-super-vl-120b-a12b";
+const inkling = "thinkingmachines/inkling-2-small";
 const gpt = "gpt-test";
 const rows = [
   { id: glm, owned_by: "z-ai" }, { id: nemotron }, { id: "nvidia/nemotron-3.5-bolt-e4b" },
+  { id: inkling, owned_by: "thinkingmachines" },
   { id: "other/new", model_type: "vlm", context_window: 456789, supports_tools: false },
   { id: "other/chat", supported_endpoints: ["/v1/chat/completions"] },
-  { id: "nvidia/embed-qa-4" }, { id: "other/image", model_type: "image" },
+  { id: "nvidia/embed-qa-4" }, { id: "other/stable-diffusion" }, { id: "nvidia/nv-rerankqa-mistral-4b-v3" }, { id: "nvidia/llama-guard" },
   { id: "other/responses-only", model_type: "llm", supported_endpoints: ["/v1/responses"] }, { id: "other/unknown" }
 ];
 
@@ -49,7 +51,9 @@ test("NVIDIA discovery adds live chat models, without affecting GPT-only discove
   } });
   const discover = createModelDiscovery(options);
   const catalog = await discover({ waitForRefresh: true });
-  assert.deepEqual(catalog.data.map((row) => row.id), [gpt, glm, nemotron, "nvidia/nemotron-3.5-bolt-e4b", "other/new", "other/chat"]);
+  assert.deepEqual(catalog.data.map((row) => row.id), [gpt, glm, nemotron, "nvidia/nemotron-3.5-bolt-e4b", inkling,
+    "other/new", "other/chat", "other/responses-only", "other/unknown"]);
+  assert.ok(toGatewayModels(catalog).data.some((row) => row.id === `anthropic/${inkling}[1m]`));
   const advertised = toGatewayModels(catalog).data.find((row) => row.id === `anthropic/${glm}`);
   assert.equal(advertised.description, "NVIDIA Build");
   assert.ok(advertised.context_window > 0);
@@ -64,7 +68,7 @@ test("NVIDIA discovery adds live chat models, without affecting GPT-only discove
   assert.equal(calls, 1);
 });
 
-test("NVIDIA discovery uses the latest key and inference cycles through saved keys", async () => {
+test("NVIDIA discovery uses the first saved key and inference cycles through saved keys", async () => {
   const auth = {};
   const store = { readAuth: () => auth };
   let activeKey = key;
@@ -80,7 +84,7 @@ test("NVIDIA discovery uses the latest key and inference cycles through saved ke
   const read = () => discover({ waitForRefresh: true });
   assert.deepEqual((await read()).data.map(({ id }) => id), [gpt]);
   const check = async (newest, expectedKeys) => {
-    activeKey = newest;
+    activeKey = key;
     discover.invalidate("nvidia");
     const route = (await read()).data.find(({ id }) => id === glm);
     assert.ok(route);
@@ -304,12 +308,34 @@ test("NVIDIA pacing does not release a backlog together after a delayed timer", 
   assert.deepEqual(sent, [12000, 12600]);
 });
 
-test("NVIDIA 429 does not retry, cancel concurrent requests, or disrupt key rotation", async () => {
+test("NVIDIA passes Claude Code's max_tokens through instead of clamping to model defaults", async () => {
+  const route = { id: "nvidia/no-limit-fixture", owned_by: "nvidia", api: "openai-completions" };
+  const seen = [];
+  for (const [requested, expected] of [[64000, 64000], [undefined, 4096]]) {
+    const body = { model: route.id, messages: [{ role: "user", content: "hi" }],
+      ...(requested === undefined ? {} : { max_tokens: requested }) };
+    const result = await requestPiModel(body, { route, apiKey: key, fetchImpl: async (_url, options) => {
+      seen.push(JSON.parse(options.body).max_tokens);
+      return chatSse({ role: "assistant", content: "ok" }, "stop");
+    } });
+    assert.equal(result.content[0].text, "ok");
+  }
+  assert.deepEqual(seen, [64000, 4096]);
+});
+
+test("NVIDIA 429 demotes the key and restarts from the first key", async () => {
   const route = { id: glm, owned_by: "nvidia", api: "openai-completions" };
   const body = { model: glm, messages: [{ role: "user", content: "hi" }] };
-  const store = { readAuth: () => ({ nvidia: { keys: [
+  let keys = [
     { id: "first", key: "no-retry-first" }, { id: "second", key: "no-retry-second" }, { id: "third", key: "no-retry-third" }
-  ] } }) };
+  ];
+  const demoted = [];
+  const store = { readAuth: () => ({ nvidia: { keys } }), demoteNvidiaKey: (apiKey) => {
+    const index = keys.findIndex((entry) => entry.key === apiKey);
+    if (index < 0 || index === keys.length - 1) return;
+    keys = [...keys.slice(0, index), ...keys.slice(index + 1), keys[index]];
+    demoted.push(apiKey);
+  } };
   const attempted = [];
   let entered, release;
   const enteredOther = new Promise((resolve) => { entered = resolve; });
@@ -333,13 +359,34 @@ test("NVIDIA 429 does not retry, cancel concurrent requests, or disrupt key rota
     assert.equal(attempted.length, 2);
   } finally { release(); }
   assert.equal((await other).content[0].text, "other request works");
+  assert.deepEqual(demoted, ["no-retry-second"]);
+  assert.deepEqual(keys.map(({ id }) => id), ["first", "third", "second"]);
   assert.equal((await send(() => chatSse({ role: "assistant", content: "next request works" }, "stop"))).content[0].text, "next request works");
-  assert.deepEqual(attempted, ["first", "second", "third"].map((slot) => [`Bearer no-retry-${slot}`, glm]));
-  assert.equal((await send(() => chatSse({ role: "assistant", content: "first key works again" }, "stop"))).content[0].text,
-    "first key works again");
-  assert.deepEqual(attempted.at(-1), ["Bearer no-retry-first", glm]);
-  await send(() => chatSse({ role: "assistant", content: "limited key works again" }, "stop"));
+  assert.deepEqual(attempted.map(([auth]) => auth), ["Bearer no-retry-first", "Bearer no-retry-second", "Bearer no-retry-first"]);
+  await send(() => chatSse({ role: "assistant", content: "third key works" }, "stop"));
+  assert.deepEqual(attempted.at(-1), ["Bearer no-retry-third", glm]);
+  await send(() => chatSse({ role: "assistant", content: "demoted key works" }, "stop"));
   assert.deepEqual(attempted.at(-1), ["Bearer no-retry-second", glm]);
+});
+
+test("NVIDIA non-429/401/403 4xx does not demote the key", async () => {
+  const route = { id: glm, owned_by: "nvidia", api: "openai-completions" };
+  const body = { model: glm, messages: [{ role: "user", content: "hi" }] };
+  const demoted = [];
+  const store = { readAuth: () => ({ nvidia: { keys: [
+    { id: "first", key: "bad-request-first" }, { id: "second", key: "bad-request-second" }
+  ] } }), demoteNvidiaKey: (apiKey) => { demoted.push(apiKey); } };
+  for (const status of [400, 404, 422]) {
+    await assert.rejects(requestPiModel(body, { route, store, env: {},
+      fetchImpl: () => Response.json({ status, title: "Bad Request" }, { status }) }),
+    (error) => error.status === status);
+  }
+  for (const status of [401, 403]) {
+    await assert.rejects(requestPiModel(body, { route, store, env: {},
+      fetchImpl: () => Response.json({ status, title: "Unauthorized" }, { status }) }),
+    (error) => error.status === status);
+  }
+  assert.deepEqual(demoted, ["bad-request-second", "bad-request-first"]);
 });
 
 test("an NVIDIA stream that already sent text is never replayed on another key", async () => {

@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "name": "pi-web-access",
+  "upstream": {
+    "package": "pi-web-access",
+    "version": "0.46.0",
+    "repository": "https://github.com/nicobailon/pi-web-access",
+    "commit": "4af1a7f7757d450ba0afefe2d98737384dc9a9b4",
+    "tarball": "https://registry.npmjs.org/pi-web-access/-/pi-web-access-0.46.0.tgz",
+    "integrity": "sha512-UfeJKU0TPmQU/3hmfAC5Ot/e5Ib0uHkg2+VHM7Ae4kVilLZf7ocGqHFzBzOkYuGLZ87LobzkrhwTAq8lO/N7cQ==",
+    "shasum": "b6fabc4ba3ba5c7ced53881789a424aebff73644",
+    "license": "MIT"
+  },
+  "bundle": {
+    "builtWith": "esbuild 0.28.1 on Node v22.22.2",
+    "command": "esbuild dist/mcp-cli.js --bundle --platform=node --format=esm --target=node20 --minify",
+    "source": "dist/mcp-cli.js from the published npm tarball pi-web-access-0.46.0.tgz (integrity verified before bundling)",
+    "note": "dist/mcp-cli.js imports p-limit and @modelcontextprotocol/sdk; everything else it uses is inlined by the bundler. The bundle contains no Pi agent runtime."
+  },
+  "installFiles": [
+    "pi-web-access.mjs",
+    "LICENSE"
+  ],
+  "files": {
+    "pi-web-access.mjs": "c8b2440bbc4c8f4e123046af76d0ce637251689a0977d747d71bea7f96e2bee0",
+    "LICENSE": "871b3c6c64e030c0647ca33543716bdae9511ae2d6a85d6f4ce63783bab52c8f"
+  }
+}

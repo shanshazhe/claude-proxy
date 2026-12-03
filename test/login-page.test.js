@@ -48,32 +48,55 @@ function pageHarness(_unused, { status, configure, requestImpl, fastWait = false
   };
 }
 
-test("NVIDIA card lists masked keys and removes only the selected key", async () => {
+test("NVIDIA card uses inline × and drag order for masked keys", async () => {
   let keys = [{ id: "legacy", suffix: "old1" }];
   let environmentOverride = false;
   const page = pageHarness(null, { status: () => ({ nvidia: { configured: true, environmentOverride, keys } }),
     configure: (url, options) => {
       assert.ok(url.endsWith("/nvidia/configure"));
-      const { removeId } = JSON.parse(options.body);
-      keys = removeId ? keys.filter(({ id }) => id !== removeId) : [{ id: "new", suffix: "page" }, ...keys];
+      const body = JSON.parse(options.body);
+      if (body.removeId) keys = keys.filter(({ id }) => id !== body.removeId);
+      else if (body.order) keys = body.order.map((id) => keys.find((key) => key.id === id));
+      else keys = [...keys, { id: "new", suffix: "page" }];
       return response({ success: true, changed: true });
     } });
   await page.refresh();
   const input = page.element("nvidia-api-key");
   const save = page.element("nvidia-save");
   const rows = () => page.element("nvidia-keys").children;
+  const postBodies = () => page.requests.filter((call) => call.options.method === "POST").map((call) => JSON.parse(call.options.body));
   assert.equal(rows().length, 1);
   input.value = " nvapi-fixture-page ";
   await save.listeners.click();
-  const postBodies = () => page.requests.filter((call) => call.options.method === "POST").map((call) => JSON.parse(call.options.body));
   assert.deepEqual(postBodies(), [{ apiKey: "nvapi-fixture-page" }]);
   assert.equal(input.value, "");
   assert.equal(rows().length, 2);
-  assert.equal(rows()[0].children[0].textContent, "Key 1 · ••••page");
-  assert.equal(rows()[1].children[0].textContent, "Key 2 · ••••old1");
+  assert.equal(rows()[0].children[0].textContent, "Key 1 · ••••old1");
+  assert.equal(rows()[1].children[0].textContent, "Key 2 · ••••page");
+  assert.equal(rows()[0].children[1].textContent, "×");
+  assert.equal(rows()[0].children[1].attributes["aria-label"], "Remove NVIDIA key 1");
+  assert.equal(rows()[0].draggable, true);
   assert.equal(page.element("nvidia-status").textContent, "NVIDIA Build is configured.");
   assert.doesNotMatch(page.element("nvidia-result").textContent, /nvapi-fixture/);
-  await rows()[0].children[1].listeners.click();
+
+  const transfer = { setData(_type, value) { this.value = value; }, getData() { return this.value; } };
+  const drag = (clientY) => ({ preventDefault() {}, dataTransfer: transfer, clientY });
+  const drop = async (from, to, clientY) => {
+    const target = rows()[to];
+    target.getBoundingClientRect = () => ({ top: 100, height: 24 });
+    rows()[from].listeners.dragstart(drag());
+    await target.listeners.drop(drag(clientY));
+  };
+  await drop(1, 0, 118);
+  assert.deepEqual(postBodies().at(-1), { order: ["new", "legacy"] });
+  assert.equal(rows()[0].children[0].textContent, "Key 1 · ••••page");
+  await drop(0, 1, 106);
+  assert.deepEqual(postBodies().at(-1), { order: ["legacy", "new"] });
+  assert.equal(rows()[0].children[0].textContent, "Key 1 · ••••old1");
+  await drop(0, 0, 106);
+  assert.equal(postBodies().length, 3, "dropping onto the source row is a no-op");
+
+  await rows()[1].children[1].listeners.click();
   assert.deepEqual(postBodies().at(-1), { removeId: "new" });
   assert.equal(rows().length, 1);
   assert.equal(rows()[0].children[0].textContent, "Key 1 · ••••old1");
@@ -82,8 +105,16 @@ test("NVIDIA card lists masked keys and removes only the selected key", async ()
   assert.equal(input.disabled, true);
   assert.equal(save.disabled, true);
   assert.equal(rows()[0].children[1].disabled, true);
+  assert.equal(rows()[0].draggable, false);
   await save.listeners.click();
-  assert.equal(postBodies().length, 2);
+  assert.equal(postBodies().length, 4);
+
+  environmentOverride = false;
+  keys = [...keys, { id: "middle", suffix: "mid1" }, { id: "last", suffix: "end1" }];
+  await page.refresh();
+  await drop(0, 2, 118);
+  assert.deepEqual(postBodies().at(-1), { order: ["last", "middle", "legacy"] });
+  assert.deepEqual(Array.from(rows(), (row) => row.dataset.keyId), ["last", "middle", "legacy"]);
 });
 
 test("Project Code Memory checkbox gates, configures, reports success, and restores on failure", async () => {

@@ -126,22 +126,27 @@ test("NVIDIA key changes are guarded, validated and never returned to the page",
   const { keys, configured, environmentOverride } = JSON.parse(status.text).nvidia;
   assert.equal(configured, true);
   assert.equal(environmentOverride, false);
-  assert.deepEqual(keys, [{ id: keys[0].id, suffix: "irst" }, { id: "legacy", suffix: "gacy" }]);
+  assert.deepEqual(keys, [{ id: "legacy", suffix: "gacy" }, { id: keys[1].id, suffix: "irst" }]);
   for (const key of [legacy, secret]) assert.ok(!status.text.includes(key));
   assert.equal(JSON.parse((await post({ apiKey: secret })).text).changed, false);
   const rejected = await post({ apiKey: bad });
   assert.equal(rejected.status, 400);
   assert.ok(!rejected.text.includes(bad));
   assert.deepEqual(store.readAuth().nvidia.keys.map(({ key }) => key), [legacy, secret]);
-  assert.equal((await post({ removeId: keys[0].id })).status, 200);
+  const reordered = await post({ order: [keys[1].id, "legacy"] });
+  assert.equal(reordered.status, 200);
+  assert.equal(JSON.parse(reordered.text).changed, true);
+  assert.deepEqual(JSON.parse((await api("/api/auth/status")).text).nvidia.keys.map(({ suffix }) => suffix), ["irst", "gacy"]);
+  assert.equal(JSON.parse((await post({ order: ["legacy"] })).text).error, "The saved key order is out of date. Reload the page and try again.");
+  assert.equal((await post({ removeId: keys[1].id })).status, 200);
   const after = JSON.parse((await api("/api/auth/status")).text).nvidia;
   assert.deepEqual(after.keys, [{ id: "legacy", suffix: "gacy" }]);
-  assert.equal(JSON.parse((await post({ removeId: keys[0].id })).text).changed, false);
-  assert.equal((await post({ removeId: "legacy" })).status, 200);
+  assert.equal(JSON.parse((await post({ removeId: "legacy" })).text).changed, true);
+  assert.equal(JSON.parse((await post({ removeId: "legacy" })).text).changed, false);
   assert.equal(store.readAuth().nvidia, undefined);
   assert.equal(store.readAuth().openai.key, "unchanged");
   assert.deepEqual(upstream, [`Bearer ${secret}`, `Bearer ${secret}`, `Bearer ${bad}`]);
-  assert.deepEqual(changes, [["nvidia", false], ["nvidia", true], ["nvidia", false]]);
+  assert.deepEqual(changes, [["nvidia", false], ["nvidia", true], ["nvidia", true], ["nvidia", false]]);
 });
 
 test("removing a saved NVIDIA key preserves the catalog during an outage until the last key is removed", async (t) => {
