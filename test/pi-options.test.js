@@ -29,8 +29,8 @@ test("reasoning effort follows Pi model metadata, not its name", async () => {
     assert.equal(getResponsesEffort({ model: "any-id", output_config: { effort } }, reasoning, clampThinkingLevel), effort);
   }
   assert.equal(getResponsesEffort({ output_config: { effort: "max" } }, { reasoning: true }, clampThinkingLevel), "high");
-  assert.equal(getResponsesEffort({ thinking: { type: "disabled" }, output_config: { effort: "high" } }, reasoning, clampThinkingLevel), undefined);
-  assert.equal(getResponsesEffort({}, reasoning, clampThinkingLevel), undefined);
+  assert.equal(getResponsesEffort({ thinking: { type: "disabled" }, output_config: { effort: "high" } }, reasoning, clampThinkingLevel), "medium");
+  assert.equal(getResponsesEffort({}, reasoning, clampThinkingLevel), "medium");
   assert.equal(getResponsesEffort({ thinking: { type: "adaptive" } }, reasoning, clampThinkingLevel), "medium");
   assert.equal(getResponsesEffort({ output_config: { effort: "max" } }, { reasoning: false }, clampThinkingLevel), undefined);
 });

@@ -729,7 +729,7 @@ const server = http.createServer(async (req, res) => {
         if (search) {
           if (capabilities.search === "web-access") {
             res.removeHeader("Access-Control-Allow-Origin");
-            if (!isLocalWebSearchRequest(req)) { sendJsonError(res, 403, "NVIDIA WebSearch is only available to local non-browser clients."); return; }
+            if (!isLocalWebSearchRequest(req)) { sendJsonError(res, 403, "Local WebSearch is only available to local non-browser clients."); return; }
           }
           await answerWebSearch(anthropicBody, search, clientModel, requestId, res, capabilities);
           return;

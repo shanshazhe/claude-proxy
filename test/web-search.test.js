@@ -81,7 +81,7 @@ test("JSON and SSE carry the same blocks, with input as JSON deltas and end_turn
 
 test("operation capabilities follow catalog metadata rather than model names", async () => {
   const resolve = (row) => getModelCapabilities("arbitrary-model", () => row);
-  assert.deepEqual(resolve({ api: "anthropic-messages", owned_by: "github-copilot" }), { count: "native", search: "copilot-responses" });
+  assert.deepEqual(resolve({ api: "anthropic-messages", owned_by: "github-copilot" }), { count: "native", search: "web-access" });
   assert.deepEqual(resolve({ api: "openai-responses", owned_by: "openai" }), { count: "estimate", search: "responses" });
   assert.deepEqual(resolve({ api: "openai-responses", owned_by: "github-copilot" }), { count: "estimate", search: "copilot-responses" });
   assert.deepEqual(resolve({ api: "other", owned_by: "openai" }), { count: null, search: null });
@@ -162,29 +162,41 @@ test("switching GPT → NVIDIA → GPT changes only the backend and keeps real, 
   assert.equal(seen.length, 2);
   assert.equal(localCalls.length, 1);
   assert.equal(localCalls[0][0], backend);
-  assert.deepEqual(localCalls[0][1], { query: "q", numResults: 10, domainFilter: ["nodejs.org"] },
+  assert.deepEqual(localCalls[0][1], { query: "q", numResults: 15, domainFilter: ["nodejs.org"] },
     "the MCP server must select the provider from its own configuration or auto mode");
   assert.deepEqual(local.content[1].content, [{ type: "web_search_result", url: "https://docs.nodejs.org/docs", title: "Docs" }]);
   await assert.rejects(runWebSearch(nvidia, parseWebSearchRequest(nvidia), { capabilities }), { status: 503 });
 });
 
-test("Claude sessions search through Copilot's newest Luna with the native call limit", async () => {
+test("Claude sessions use the local search without a GPT model and keep at most 15 results", async () => {
+  const backend = { directory: "fixture-config" };
+  const localCalls = [];
+  const body = request({}, { model: "claude-opus-5.5" });
+  const capabilities = getModelCapabilities(body.model, () => ({ api: "anthropic-messages", owned_by: "github-copilot" }));
+  const result = await runWebSearch(body, parseWebSearchRequest(body), { capabilities, localBackend: backend,
+    requestGptImpl() { assert.fail("Claude search must not call a GPT model"); },
+    listCopilotModels() { assert.fail("Claude search must not list Copilot GPT models"); },
+    localSearch: async (...args) => {
+      localCalls.push(args);
+      return { results: Array.from({ length: 20 }, (_, index) => ({ url: `https://example.com/${index}`, title: `Result ${index}` })) };
+    } });
+  assert.deepEqual(localCalls[0][1], { query: "q", numResults: 15 });
+  assert.deepEqual([result.model, result.authKind, result.searches, result.hits], ["claude-opus-5.5", "web-access", 1, 15]);
+  assert.equal(result.content[1].content.at(-1).url, "https://example.com/14");
+});
+
+test("Copilot /responses sessions search through Copilot's newest Luna with the native call limit", async () => {
   const { impl, seen } = fakeResponses({ kind: "copilot", events: [added(0, "ws_1"), done(0, call("ws_1", [])),
     { type: "response.completed", response: { status: "completed", output: [call("ws_1", [])] } }] });
-  const result = await runWebSearch({ model: "claude-opus-5.5", messages: [] }, parseWebSearchRequest(request()),
-    { requestGptImpl: impl, listCopilotModels: async () => ["gpt-5.6-luna", "gpt-6-luna", "gpt-6.1-sol", "claude-opus-5.5"] });
+  const capabilities = getModelCapabilities("catalog-responses-model", () => ({ api: "openai-responses", owned_by: "github-copilot" }));
+  const result = await runWebSearch({ model: "catalog-responses-model", messages: [] }, parseWebSearchRequest(request()),
+    { capabilities, requestGptImpl: impl, listCopilotModels: async () => ["gpt-5.6-luna", "gpt-6-luna", "gpt-6.1-sol", "claude-opus-5.5"] });
   assert.equal(seen[0].body.model, "gpt-6-luna");
   assert.equal(typeof seen[0].options.loadAuth, "function");
   assert.equal(seen[0].payload.max_tool_calls, 8);
-  await runWebSearch({ model: "catalog-responses-model", messages: [] }, parseWebSearchRequest(request()), {
-    capabilities: getModelCapabilities("catalog-responses-model", () => ({ api: "openai-responses", owned_by: "github-copilot" })),
-    requestGptImpl: impl, listCopilotModels: async () => ["gpt-6-luna"]
-  });
-  assert.equal(typeof seen[1].options.loadAuth, "function");
-  assert.equal(seen[1].body.model, "gpt-6-luna");
   assert.deepEqual([result.model, result.authKind, result.hits], ["gpt-6-luna", "copilot", 0]);
-  await assert.rejects(runWebSearch({ model: "claude-opus-5.5" }, parseWebSearchRequest(request()), { requestGptImpl: impl,
-    listCopilotModels: async () => ["claude-opus-5.5"] }), /No Copilot GPT model/);
+  await assert.rejects(runWebSearch({ model: "catalog-responses-model" }, parseWebSearchRequest(request()), { capabilities,
+    requestGptImpl: impl, listCopilotModels: async () => ["claude-opus-5.5"] }), /No Copilot GPT model/);
 });
 
 test("a search beyond max_uses aborts upstream and is reported as max_uses_exceeded", async () => {

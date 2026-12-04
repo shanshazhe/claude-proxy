@@ -546,13 +546,13 @@ for (const platform of ["mac", "windows"]) {
       { type: "text", text: "Summary." }];
     const context = {
       require: (name) => name === "../lib/web-search" ? { ...nativeRequire(name), runWebSearch: async (body, search, options) => {
-        searches.push({ body, search, copilot: (options.capabilities.search === "copilot-responses") });
+        searches.push({ body, search, backend: options.capabilities.search, local: options.localBackend });
         if (hang) {
           await new Promise((resolve, reject) => {
             options.control.abort = (message, status) => { aborted++; reject(Object.assign(new Error(message), { status })); };
           });
         }
-        return { content, searches: 1, hits: 1, model: (options.capabilities.search === "copilot-responses") ? "gpt-6-luna" : body.model, authKind: (options.capabilities.search === "copilot-responses") ? "copilot" : "codex", capped: false, usage: null };
+        return { content, searches: 1, hits: 1, model: body.model, authKind: options.capabilities.search === "web-access" ? "web-access" : "codex", capped: false, usage: null };
       } }
         : name === "../lib/pi-model" ? { requestPiModel: async () => { throw new Error("conversation upstream must not be called"); } }
         : name === "../lib/pi-capabilities" ? { ...nativeRequire(name), countTokens: async (body, request, response) => {
@@ -571,10 +571,11 @@ for (const platform of ["mac", "windows"]) {
     vm.runInNewContext(fs.readFileSync(filename, "utf8").split("\nsyncClaudeSettings();")[0], context, { filename });
     const send = async (payload, url = "/v1/messages?beta=true", { close = false } = {}) => {
       const request = new EventEmitter();
-      Object.assign(request, { method: "POST", url, headers: {} });
+      Object.assign(request, { method: "POST", url, headers: { host: "127.0.0.1:8082", "content-type": "application/json" },
+        socket: { remoteAddress: "127.0.0.1", localPort: 8082 } });
       const response = new EventEmitter();
       let output = "";
-      Object.assign(response, { setHeader() {}, writeHead(status, headers) { response.status = status; response.headers = headers; response.headersSent = true; },
+      Object.assign(response, { setHeader() {}, removeHeader() {}, writeHead(status, headers) { response.status = status; response.headers = headers; response.headersSent = true; },
         write: (data) => { output += data; if (close && data.includes("waiting for upstream")) setImmediate(() => { response.destroyed = true; response.emit("close"); }); return true; } });
       const done = new Promise((resolve) => {
         response.end = (data) => { if (data) output += data; response.writableEnded = true; response.writableFinished = true; response.emit("finish"); resolve(output); };
@@ -598,7 +599,8 @@ for (const platform of ["mac", "windows"]) {
     assert.deepEqual(events[4].content_block, content[1]);
     assert.equal(events[9].delta.stop_reason, "end_turn");
     assert.deepEqual(events[9].delta.safeguard_results, emptyReview);
-    assert.equal(searches[0].copilot, true);
+    assert.equal(searches[0].backend, "web-access");
+    assert.match(searches[0].local.script, /pi-search\.mjs$/);
     assert.equal(searches[0].body.tools[0].type, "web_search_20250305");
     assert.equal(searches[0].body.system[0].text, "Search once.");
     assert.equal(searches[0].body.tool_choice.type, "auto");
@@ -610,7 +612,7 @@ for (const platform of ["mac", "windows"]) {
     assert.equal(collected.stop_reason, "end_turn");
     assert.deepEqual(collected.safeguard_results, emptyReview);
     assert.equal(collected.model, "anthropic/openai/gpt-6.1-sol");
-    assert.deepEqual([searches[1].copilot, searches[1].body.model], [false, "gpt-6.1-sol"]);
+    assert.deepEqual([searches[1].backend, searches[1].local, searches[1].body.model], ["responses", undefined, "gpt-6.1-sol"]);
 
     const gptStream = await send(payload("gpt-6.1-sol", true));
     const start = gptStream.body.split("\n\n").find((frame) => frame.startsWith("event: message_start\n"));

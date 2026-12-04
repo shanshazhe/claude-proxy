@@ -83,12 +83,13 @@ test("native output snapshot for replay and search does not reassemble Pi conten
   }
 });
 
-test("Codex uses Pi defaults unless the client explicitly requests thinking or effort", async () => {
-  const cases = [[{}, { effort: "none" }], [{ thinking: { type: "disabled" }, output_config: { effort: "high" } }, { effort: "none" }],
-    [{ thinking: { type: "adaptive" } }, { summary: "auto", effort: "medium" }],
-    [{ thinking: { type: "enabled", budget_tokens: 1024 } }, { summary: "auto", effort: "medium" }],
+test("Codex uses medium unless the client explicitly requests an effort", async () => {
+  const medium = { summary: "auto", effort: "medium" };
+  const cases = [[{}, medium], [{ thinking: { type: "disabled" }, output_config: { effort: "high" } }, medium],
+    [{ thinking: { type: "adaptive" } }, medium],
+    [{ thinking: { type: "enabled", budget_tokens: 1024 } }, medium],
     [{ thinking: { type: "adaptive" }, output_config: { effort: "high" } }, { summary: "auto", effort: "high" }],
-    [{ model: "gpt-6.2-sol" }, undefined]];
+    [{ model: "gpt-6.2-sol" }, medium]];
   for (const [body, expected] of cases) {
     await request({ model: "gpt-6-luna", ...body }, { loadAuth: async () => ({ kind: "codex", token: jwt("reasoning"), accountId: "reasoning" }),
       fetchImpl: async (_, options) => { assert.deepEqual(payloadOf(options).reasoning, expected, JSON.stringify(body)); return sse(eventsFor()); } });
@@ -122,10 +123,10 @@ test("Pi emits native effort and its own tool strictness defaults", async () => 
   }
 });
 
-test("OpenAI uses its Pi model defaults when no effort is requested", async () => {
-  for (const [model, reasoning] of [["gpt-6.1-sol", undefined], ["gpt-6-luna", { effort: "none" }]]) {
+test("OpenAI uses medium when no effort is requested instead of Pi's model defaults", async () => {
+  for (const model of ["gpt-6.1-sol", "gpt-6-luna"]) {
     await request({ model }, { fetchImpl: async (_, options) => {
-      assert.deepEqual(payloadOf(options).reasoning, reasoning);
+      assert.deepEqual(payloadOf(options).reasoning, { summary: "auto", effort: "medium" });
       return sse(eventsFor());
     } });
   }
