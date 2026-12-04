@@ -33,7 +33,8 @@ async function replyGpt(body, options, content, stopReason = "end_turn", tokenUs
 
 // Runs the real proxy on a random loopback port and the installed CLI against it, with fake
 // upstreams for the conversation and for built-in web search. No real upstream requests or auth files.
-async function runCli({ requestGpt, searchResponses = async () => { throw new Error("unexpected web search"); }, envOverrides = {}, followUpPrompts = [] }, args) {
+async function runCli({ requestGpt, searchResponses = async () => { throw new Error("unexpected web search"); },
+  localSearch, model = "anthropic/openai/gpt-5.4", envOverrides = {}, followUpPrompts = [] }, args) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "proxy-cli-test-"));
   fs.writeFileSync(path.join(directory, "fixture.txt"), "compaction-fixture-marker");
   const filename = path.resolve("mac/proxy.js");
@@ -54,8 +55,12 @@ async function runCli({ requestGpt, searchResponses = async () => { throw new Er
         createOnlineSummary: (options) => observations.createOnlineSummary({ ...options, configFile: path.join(directory, "features.json"), archiveRoot: path.join(directory, "observations") }),
         createSummarySettings: (options) => observations.createSummarySettings({ ...options, configFile: path.join(directory, "features.json") }) }
       : name === "../lib/pi-model" ? { requestPiModel: requestGpt }
-      : name === "../lib/web-search" ? { ...webSearch, runWebSearch: (body, search, options) => webSearch.runWebSearch(body, search, { ...options, requestGptImpl: searchResponses }) }
-        : name === "../lib/model-discovery" ? { createModelDiscovery: () => async () => ({ object: "list", data: [{ id: "gpt-5.4", owned_by: "openai", api: "openai-responses" }] }) } : name === "../lib/macos-service" ? { createMacosService: () => ({ getStatus: async () => ({ supported: false }) }) } : name === "../lib/project-memory-install" ? { createProjectMemoryInstaller: () => ({ getStatus: async () => ({ state: "unavailable" }) }) } : nativeRequire(name),
+      : name === "../lib/web-search" ? { ...webSearch, runWebSearch: (body, search, options) => webSearch.runWebSearch(body, search, { ...options,
+        requestGptImpl: searchResponses, ...(localSearch ? { localBackend: { directory }, localSearch } : {}) }) }
+        : name === "../lib/model-discovery" ? { createModelDiscovery: () => async () => ({ object: "list", data: [
+          { id: "gpt-5.4", owned_by: "openai", api: "openai-responses" },
+          ...(localSearch ? [{ id: "vendor/model-test", owned_by: "nvidia", api: "openai-completions" }] : [])
+        ] }) } : name === "../lib/macos-service" ? { createMacosService: () => ({ getStatus: async () => ({ supported: false }) }) } : name === "../lib/project-memory-install" ? { createProjectMemoryInstaller: () => ({ getStatus: async () => ({ state: "unavailable" }) }) } : nativeRequire(name),
     __filename: filename, __dirname: path.dirname(filename), process, Buffer, URL,
     console: { log() {}, warn() {}, error() {} }, setTimeout, clearTimeout, setInterval, clearInterval
   };
@@ -82,7 +87,7 @@ async function runCli({ requestGpt, searchResponses = async () => { throw new Er
       const child = promisify(execFile)("claude", [
         "--setting-sources", "", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
         ...(followUpPrompts.length ? [] : ["--no-session-persistence"]),
-        "--model", "anthropic/openai/gpt-5.4", "--debug-file", path.join(directory, "debug.log"), "--output-format", "json", ...promptArgs
+        "--model", model, "--debug-file", path.join(directory, "debug.log"), "--output-format", "json", ...promptArgs
       ], { cwd: directory, env, timeout: 90000, maxBuffer: 1024 * 1024 });
       child.child.stdin.end();
       const { stdout } = await child;
@@ -164,6 +169,34 @@ test("installed Claude CLI gets real links from built-in WebSearch through the g
   const output = JSON.stringify(conversation[1].messages.flatMap((message) => Array.isArray(message.content) ? message.content : [])
     .find((block) => block.type === "tool_result" && block.tool_use_id === "call_search").content);
   assert.match(output, /Fixture Result Title/);
+  assert.match(output, /https:\/\/fixture\.example\/result/);
+});
+
+test("installed Claude CLI receives NVIDIA WebSearch results without registering an MCP tool", { skip, timeout: 60000 }, async () => {
+  const conversation = [];
+  const received = [];
+  const { result } = await runCli({ model: "anthropic/vendor/model-test[1m]",
+    requestGpt: async (body, options) => {
+      assert.equal(body.model, "vendor/model-test");
+      conversation.push(body);
+      if (conversation.length === 1) {
+        assert.ok(body.tools.some((tool) => tool.name === "WebSearch"));
+        return replyGpt(body, options, [{ type: "tool_use", id: "call_search", name: "WebSearch",
+          input: { query: "gateway fixture query" } }], "tool_use");
+      }
+      return replyGpt(body, options, "search-done");
+    },
+    localSearch: async (_, args) => {
+      received.push(args.query);
+      return { results: [{ url: "https://fixture.example/result", title: "Local search result" }] };
+    }
+  }, ["--tools", "WebSearch", "--allowedTools", "WebSearch", "-p", "Search the web for gateway fixture query"]);
+  assert.equal(result.is_error, false);
+  assert.equal(result.result, "search-done");
+  assert.deepEqual(received, ["gateway fixture query"]);
+  const output = JSON.stringify(conversation[1].messages.flatMap((message) => Array.isArray(message.content) ? message.content : [])
+    .find((block) => block.type === "tool_result" && block.tool_use_id === "call_search").content);
+  assert.match(output, /Local search result/);
   assert.match(output, /https:\/\/fixture\.example\/result/);
 });
 

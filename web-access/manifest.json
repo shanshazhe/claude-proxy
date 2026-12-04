@@ -12,17 +12,17 @@
     "license": "MIT"
   },
   "bundle": {
-    "builtWith": "esbuild 0.28.1 on Node v22.22.2",
-    "command": "esbuild dist/mcp-cli.js --bundle --platform=node --format=esm --target=node20 --minify",
-    "source": "dist/mcp-cli.js from the published npm tarball pi-web-access-0.46.0.tgz (integrity verified before bundling)",
-    "note": "dist/mcp-cli.js imports p-limit and @modelcontextprotocol/sdk; everything else it uses is inlined by the bundler. The bundle contains no Pi agent runtime."
+    "builtWith": "esbuild 0.28.1 on Node v26.13.1",
+    "command": "node web-access/build-search.cjs <upstream .tgz> <build dependencies directory> web-access/pi-search.mjs",
+    "source": "web-access/search-entry.ts imports search() from the integrity-verified pi-web-access-0.46.0 TypeScript source",
+    "note": "The search-only entry does not load the upstream CLI. Configuration and fetch are scoped to the imported module."
   },
-  "installFiles": [
-    "pi-web-access.mjs",
+  "runtimeFiles": [
+    "pi-search.mjs",
     "LICENSE"
   ],
   "files": {
-    "pi-web-access.mjs": "c8b2440bbc4c8f4e123046af76d0ce637251689a0977d747d71bea7f96e2bee0",
+    "pi-search.mjs": "2fb933c0a0bae3035bc8c22f7bc4e1e2cb0dc6bfef14c5c83b737332f412cbdc",
     "LICENSE": "871b3c6c64e030c0647ca33543716bdae9511ae2d6a85d6f4ce63783bab52c8f"
   }
 }

@@ -93,17 +93,21 @@ test("catalog does not duplicate existing provider namespaces", () => {
   ]);
 });
 
-test("inkling NVIDIA models get a presentation-only [1m] in /model", () => {
+test("NVIDIA models use plain /model IDs and keep only declared context capacity", () => {
   const original = { data: [
-    { id: "nvidia/inkling-2-flash", owned_by: "nvidia", context_window: 262144 },
+    { id: "thinkingmachines/inkling-2-small", owned_by: "nvidia" },
+    { id: "nvidia/inkling-2-flash[1m]", owned_by: "nvidia", context_window: 1048576 },
     { id: "nvidia/nemotron-3.5-super-vl-120b-a12b", owned_by: "nvidia", context_window: 262144 }
   ] };
   const entries = toGatewayModels(original).data;
-  assert.equal(entries[0].id, "anthropic/nvidia/inkling-2-flash[1m]");
-  assert.equal(entries[0].display_name, "nvidia/inkling-2-flash[1m]");
-  assert.equal(entries[0].context_window, 262144);
-  assert.equal(entries[1].id, "anthropic/nvidia/nemotron-3.5-super-vl-120b-a12b");
-  assert.equal(original.data[0].id, "nvidia/inkling-2-flash");
+  assert.deepEqual(entries.map(({ id, display_name, context_window }) => [id, display_name, context_window]), [
+    ["anthropic/thinkingmachines/inkling-2-small", "thinkingmachines/inkling-2-small", undefined],
+    ["anthropic/nvidia/inkling-2-flash", "nvidia/inkling-2-flash", 1048576],
+    ["anthropic/nvidia/nemotron-3.5-super-vl-120b-a12b", "nvidia/nemotron-3.5-super-vl-120b-a12b", 262144]
+  ]);
+  assert.equal(entries[0].runtime, undefined);
+  assert.equal(entries[1].runtime.max_input_tokens, 1048576);
+  assert.equal(original.data[1].id, "nvidia/inkling-2-flash[1m]");
 });
 
 test("catalog limits override family names and stale 1M suffixes without mutation", () => {

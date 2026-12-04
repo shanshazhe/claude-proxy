@@ -19,7 +19,7 @@ const { createMacosService } = require("../lib/macos-service");
 const { createProjectMemoryInstaller } = require("../lib/project-memory-install");
 const { createClaudeLauncherInstaller } = require("../lib/claude-launcher-install");
 const { createCodingDisciplineInstaller } = require("../lib/coding-discipline-install");
-const { createWebAccessInstaller } = require("../lib/web-access-install");
+const { createWebAccessBackend, isLocalWebSearchRequest } = require("../lib/web-access-install");
 const { createProjectMemoryGateway } = require("../lib/project-memory-gateway");
 const { createProjectMemoryMaintainer } = require("../lib/project-memory-maintainer");
 
@@ -565,7 +565,7 @@ async function answerWebSearch(anthropicBody, search, model, requestId, res, cap
     return;
   }
   if (!capabilities.search) {
-    sendJsonError(res, 400, `Built-in web search is blocked for model ${model || "(missing)"}. Use the Web Access MCP web_search tool instead.`);
+    sendJsonError(res, 400, `Built-in web search is not supported for model ${model || "(missing)"}.`);
     return;
   }
   const control = {};
@@ -581,6 +581,7 @@ async function answerWebSearch(anthropicBody, search, model, requestId, res, cap
       stopKeepAlive = startSseKeepAlive(res, requestId);
     }
     const result = await runWebSearch(anthropicBody, search, { capabilities, control,
+      localBackend: capabilities.search === "web-access" ? webAccess.getSearchBackend() : undefined,
       onCacheUsage: (usage) => logEvent(requestId, "OpenAI prompt cache usage", usage),
       onReplayFailure: (counts) => logEvent(requestId, "Codex replay failure", counts) });
     stopKeepAlive();
@@ -604,12 +605,12 @@ const macosService = createMacosService({ proxyPath: __filename, port: PORT, onH
 const projectMemoryInstaller = createProjectMemoryInstaller({ configRoot: getClaudeConfigRoot() });
 const claudeLauncherInstaller = createClaudeLauncherInstaller({ store: credentialStore });
 const claudeSetup = createClaudeSetup({ store: credentialStore, getGptModels, launcherInstaller: claudeLauncherInstaller });
+const webAccess = createWebAccessBackend({ configRoot: getClaudeConfigRoot() });
 const authRouter = createAuthRouter({
   port: PORT,
   macosService,
   projectMemory: projectMemoryInstaller,
   codingDiscipline: createCodingDisciplineInstaller({ configRoot: getClaudeConfigRoot() }),
-  webAccess: createWebAccessInstaller({ configRoot: getClaudeConfigRoot() }),
   store: credentialStore,
   setup: claudeSetup,
   summarySettings: createSummarySettings({ getDefaultModel: summaryModel.getDefaultModel, listModels: summaryModel.listModels,
@@ -726,6 +727,10 @@ const server = http.createServer(async (req, res) => {
         }
         const search = parseWebSearchRequest(anthropicBody);
         if (search) {
+          if (capabilities.search === "web-access") {
+            res.removeHeader("Access-Control-Allow-Origin");
+            if (!isLocalWebSearchRequest(req)) { sendJsonError(res, 403, "NVIDIA WebSearch is only available to local non-browser clients."); return; }
+          }
           await answerWebSearch(anthropicBody, search, clientModel, requestId, res, capabilities);
           return;
         }

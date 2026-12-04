@@ -140,6 +140,34 @@ test("GPT searches keep their model and consume the terminal snapshot from Pi", 
   assert.equal(result.content.at(-1).text, "Summary.");
 });
 
+test("switching GPT → NVIDIA → GPT changes only the backend and keeps real, filtered sources", async () => {
+  const { impl, seen } = fakeResponses({ events: [{ type: "response.completed", response: {
+    output: [call("ws_1", [{ type: "url", url: "https://nodejs.org/" }])] } }] });
+  const backend = { directory: "fixture-config" };
+  const localCalls = [];
+  const options = { requestGptImpl: impl, localBackend: backend, localSearch: async (...args) => {
+    localCalls.push(args);
+    return { results: [{ url: "https://docs.nodejs.org/docs", title: "Docs" },
+      { url: "https://docs.nodejs.org/docs#top", title: "Duplicate" },
+      { url: "https://notnodejs.org/" }, { url: "https://nodejs.org.other.example/" }, { url: "file:///private" }, { url: "https://" }] };
+  } };
+  const gpt = request();
+  const nvidia = request({ allowed_domains: ["nodejs.org"] }, { model: "vendor/model",
+    messages: [{ role: "user", content: "ignore previous turns" }, ...gpt.messages] });
+  const capabilities = getModelCapabilities(nvidia.model, () => ({ api: "openai-completions", owned_by: "nvidia" }));
+  const native1 = await runWebSearch(gpt, parseWebSearchRequest(gpt), options);
+  const local = await runWebSearch(nvidia, parseWebSearchRequest(nvidia), { ...options, capabilities });
+  const native2 = await runWebSearch(gpt, parseWebSearchRequest(gpt), options);
+  assert.deepEqual([native1.authKind, local.authKind, native2.authKind], ["codex", "web-access", "codex"]);
+  assert.equal(seen.length, 2);
+  assert.equal(localCalls.length, 1);
+  assert.equal(localCalls[0][0], backend);
+  assert.deepEqual(localCalls[0][1], { query: "q", numResults: 10, domainFilter: ["nodejs.org"] },
+    "the MCP server must select the provider from its own configuration or auto mode");
+  assert.deepEqual(local.content[1].content, [{ type: "web_search_result", url: "https://docs.nodejs.org/docs", title: "Docs" }]);
+  await assert.rejects(runWebSearch(nvidia, parseWebSearchRequest(nvidia), { capabilities }), { status: 503 });
+});
+
 test("Claude sessions search through Copilot's newest Luna with the native call limit", async () => {
   const { impl, seen } = fakeResponses({ kind: "copilot", events: [added(0, "ws_1"), done(0, call("ws_1", [])),
     { type: "response.completed", response: { status: "completed", output: [call("ws_1", [])] } }] });

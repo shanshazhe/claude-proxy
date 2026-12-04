@@ -31,6 +31,7 @@ for (const platform of ["mac", "windows"]) {
     const memoryCalls = [];
     const hudCalls = [];
     const upstream = [];
+    const searchBackends = [];
     const discoveryOptions = [];
     const invalidations = [];
     let authOptions;
@@ -113,7 +114,8 @@ for (const platform of ["mac", "windows"]) {
         if (name === "../lib/model-discovery") return { createModelDiscovery: ({ gptOnly = false } = {}) => Object.assign(async (options) => {
           discoveryOptions.push({ ...options, gptOnly });
           return { object: "list", data: gptOnly ? [{ id: "gpt-test", owned_by: "openai", api: "openai-responses", context_window: 872000 }]
-            : [{ id: "gpt-test", owned_by: "openai", api: "openai-responses" }, { id: "claude-sonnet-test", owned_by: "github-copilot", api: "anthropic-messages" }] };
+            : [{ id: "gpt-test", owned_by: "openai", api: "openai-responses" }, { id: "claude-sonnet-test", owned_by: "github-copilot", api: "anthropic-messages" },
+              { id: "vendor/model-test", owned_by: "nvidia", api: "openai-completions" }] };
         }, { invalidate: () => invalidations.push(gptOnly) }) };
         if (name === "../lib/auth-server") return { createAuthRouter: (options) => { authOptions = options; router = auth.createAuthRouter(options); return router; } };
         if (name === "../lib/claude-setup") return { ...setup, getClaudeConfigRoot: () => configRoot,
@@ -136,6 +138,26 @@ for (const platform of ["mac", "windows"]) {
           ...options, fetchImpl: body.model.startsWith("claude-") ? copilotFetch : openaiFetch,
           loadAuth: async () => body.model.startsWith("claude-")
             ? { token: "mock-only", baseUrl: "https://mock.example" } : { kind: "api", token: "mock-only" } }) };
+        if (name === "../lib/web-search") {
+          const search = nativeRequire(name);
+          return { ...search, runWebSearch: (body, tool, opts) => search.runWebSearch(body, tool, { ...opts,
+            localSearch: async (backend, args) => {
+              assert.match(backend.script, /pi-search\.mjs$/);
+              assert.equal(args.query, "fixture query");
+              searchBackends.push("local");
+              return { results: [{ url: "https://local.example/", title: "Local result" }] };
+            },
+            requestGptImpl: async (request, options) => {
+              assert.equal(request.model, "gpt-test");
+              searchBackends.push("responses");
+              options.adjustPayload({}, { kind: "codex" });
+              options.onProviderEvent({ type: "response.completed", response: { output: [
+                { type: "web_search_call", id: "fixture", status: "completed", action: { type: "search",
+                  sources: [{ type: "url", url: "https://responses.example/" }] } }
+              ] } });
+            }
+          }) };
+        }
         if (name === "../lib/pi-capabilities") return { ...nativeRequire(name), countTokens: (body, req, res) => copilot.forwardClaudeCount(body, req, res, {
           fetchImpl: copilotFetch, loadAuth: async () => ({ token: "mock-only", baseUrl: "https://mock.example" }) }) };
         return nativeRequire(name);
@@ -174,7 +196,7 @@ for (const platform of ["mac", "windows"]) {
     assert.equal(memory.headers.get("access-control-allow-origin"), null);
     assert.deepEqual(memoryCalls, ["factory", true]);
     const models = await (await fetch(base + "/v1/models?limit=1000")).json();
-    assert.deepEqual(models.data.map((model) => model.id), ["anthropic/openai/gpt-test", "anthropic/claude-sonnet-test"]);
+    assert.deepEqual(models.data.map((model) => model.id), ["anthropic/openai/gpt-test", "anthropic/claude-sonnet-test", "anthropic/vendor/model-test"]);
     assert.equal(discoveryOptions.at(-1)?.waitForRefresh, false);
     assert.equal(discoveryOptions.at(-1)?.gptOnly, false);
     for (const [value, expected] of [["true", true], ["false", false], ["invalid", false]]) {
@@ -343,11 +365,29 @@ for (const platform of ["mac", "windows"]) {
     settings.permissions = { allow: ["Read"], deny: ["WebFetch"] };
     const settingsBeforeWebAccess = Buffer.from(JSON.stringify(settings, null, 2) + "\n");
     fs.writeFileSync(settingsFile, settingsBeforeWebAccess);
-    for (const enabled of [true, false]) {
-      const result = await fetch(base + "/api/auth/web-access/configure", { method: "POST", headers, body: JSON.stringify({ enabled }) });
-      assert.equal(result.status, 200);
-      assert.equal((await result.json()).enabled, enabled);
-      assert.deepEqual(fs.readFileSync(settingsFile), settingsBeforeWebAccess, "Web Access must not modify settings.json");
+    assert.doesNotMatch(await (await fetch(base + "/login")).text(), /web-access-enabled|web-access\/configure/);
+    assert.equal(Object.hasOwn(state, "webAccess"), false);
+    const obsolete = await fetch(base + "/api/auth/web-access/configure", { method: "POST", headers, body: '{"enabled":true}' });
+    assert.equal(obsolete.status, 404);
+
+    const gpt = "anthropic/openai/gpt-test";
+    const nvidia = "anthropic/vendor/model-test[1m]";
+    const search = (model, extraHeaders = {}) => fetch(base + "/v1/messages", { method: "POST", headers: { "Content-Type": "application/json", ...extraHeaders },
+      body: JSON.stringify({ model, max_tokens: 100, messages: [{ role: "user", content: "Perform a web search for the query: fixture query" }],
+        tools: [{ type: "web_search_20250305", name: "web_search" }] }) });
+    const fromBrowser = await search(nvidia, { Origin: "https://example.test" });
+    assert.equal(fromBrowser.status, 403);
+    assert.equal(fromBrowser.headers.get("access-control-allow-origin"), null);
+    assert.deepEqual(searchBackends, []);
+    for (const [model, url] of [[gpt, "https://responses.example/"], [nvidia, "https://local.example/"], [gpt, "https://responses.example/"]]) {
+      const response = await search(model);
+      const body = await response.json();
+      assert.equal(response.status, 200, JSON.stringify(body));
+      assert.equal(body.content.find((b) => b.type === "web_search_tool_result").content[0].url, url);
     }
+    assert.deepEqual(searchBackends, ["responses", "local", "responses"]);
+    assert.deepEqual(fs.readFileSync(settingsFile), settingsBeforeWebAccess, "Web Access must not modify settings.json");
+    assert.equal(fs.existsSync(path.join(configRoot, ".claude.json")), false, "integrated search must not register a second search or fetch tool");
+    assert.equal(fs.existsSync(path.join(configRoot, "claude-proxy", "pi-web-access")), false, "integrated search loads the repository module without deploying a copy");
   });
 }

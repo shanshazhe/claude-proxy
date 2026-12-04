@@ -22,7 +22,7 @@ const gpt = "gpt-test";
 const rows = [
   { id: glm, owned_by: "z-ai" }, { id: nemotron }, { id: "nvidia/nemotron-3.5-bolt-e4b" },
   { id: inkling, owned_by: "thinkingmachines" },
-  { id: "other/new", model_type: "vlm", context_window: 456789, supports_tools: false },
+  { id: "other/new", model_type: "vlm", runtime: { max_input_tokens: 456789 }, supports_tools: false },
   { id: "other/chat", supported_endpoints: ["/v1/chat/completions"] },
   { id: "nvidia/embed-qa-4" }, { id: "other/stable-diffusion" }, { id: "nvidia/nv-rerankqa-mistral-4b-v3" }, { id: "nvidia/llama-guard" },
   { id: "other/responses-only", model_type: "llm", supported_endpoints: ["/v1/responses"] }, { id: "other/unknown" }
@@ -53,11 +53,15 @@ test("NVIDIA discovery adds live chat models, without affecting GPT-only discove
   const catalog = await discover({ waitForRefresh: true });
   assert.deepEqual(catalog.data.map((row) => row.id), [gpt, glm, nemotron, "nvidia/nemotron-3.5-bolt-e4b", inkling,
     "other/new", "other/chat", "other/responses-only", "other/unknown"]);
-  assert.ok(toGatewayModels(catalog).data.some((row) => row.id === `anthropic/${inkling}[1m]`));
-  const advertised = toGatewayModels(catalog).data.find((row) => row.id === `anthropic/${glm}`);
+  const gatewayModels = toGatewayModels(catalog).data;
+  const advertisedInkling = gatewayModels.find((row) => row.id === `anthropic/${inkling}`);
+  assert.equal(advertisedInkling?.display_name, inkling);
+  assert.equal(advertisedInkling.context_window, undefined);
+  assert.equal(gatewayModels.find((row) => row.id === "anthropic/other/new")?.context_window, 456789);
+  const advertised = gatewayModels.find((row) => row.id === `anthropic/${glm}`);
   assert.equal(advertised.description, "NVIDIA Build");
   assert.ok(advertised.context_window > 0);
-  assert.deepEqual(getModelCapabilities(advertised.id), { count: "estimate", search: null });
+  assert.deepEqual(getModelCapabilities(advertised.id), { count: "estimate", search: "web-access" });
   assert.deepEqual(getGatewayModel("other/new").input, ["text", "image"]);
   assert.equal(getGatewayModel("other/new").supports_tools, false);
   const gptOnly = createModelDiscovery({ ...options, gptOnly: true });

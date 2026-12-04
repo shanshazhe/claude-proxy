@@ -151,14 +151,6 @@
       <button id="coding-discipline-install" type="button" disabled>Install Coding Discipline</button>
     </section>
 
-    <section class="card" aria-labelledby="web-access-heading">
-      <h2 id="web-access-heading">Web Access</h2>
-      <p>Add the bundled pi-web-access MCP server (MIT, v0.46.0) to your Claude config for every project: <code>web_search</code>, <code>fetch_content</code>, <code>get_search_content</code> and <code>source_check</code> over stdio. Search queries and fetched pages go to your configured provider, not to this proxy. Configure providers in <code>~/.claude/pi-web-access/web-search.json</code>; without one, keyless DuckDuckGo search and direct fetch are used.</p>
-      <label class="toggle" for="web-access-enabled"><input id="web-access-enabled" type="checkbox" disabled> Enable Web Access</label>
-      <p id="web-access-status" class="status" role="status" aria-live="polite">Loading Web Access status…</p>
-      <p class="hint">Registers <code>mcpServers.pi-web-access</code> in your global Claude config (<code>~/.claude.json</code>). Turning it off removes only that entry; the deployed server and your <code>web-search.json</code> are kept. Built-in <code>WebSearch</code> and <code>WebFetch</code> permissions are unchanged. If a different <code>pi-web-access</code> entry already exists, enabling replaces it after backing up the previous config. Open a new Claude session after changing this.</p>
-    </section>
-
     <section id="hud-card" class="card" aria-labelledby="hud-heading">
       <h2 id="hud-heading">Configure Statusline</h2>
       <p>Installs Claude HUD from its plugin marketplace and uses it as the statusline. Requires Claude CLI; login is not required.</p>
@@ -248,7 +240,6 @@
       renderHudStatus(status.statusline || {});
       renderProjectMemory(status.projectMemory || {});
       renderCodingDiscipline(status.codingDiscipline || {});
-      renderWebAccess(status.webAccess || {});
       renderOnlineSummary(status.onlineSummary || {});
       renderMacosService(status.macosService || {});
       const service = status.macosService;
@@ -412,44 +403,6 @@
         codingDisciplineMessage = { text: result.changed ? "Coding Discipline installed. Start a new Claude session to use it." : "Coding Discipline is already installed. Start a new Claude session to use it.", kind: "success" };
       } catch (error) { codingDisciplineMessage = { text: error.message || "Coding Discipline installation failed.", kind: "error" }; }
       codingDisciplineBusy = false; button.classList.remove("busy"); button.textContent = "Install Coding Discipline";
-      await refreshStatus();
-    }
-
-    let webAccessBusy = false;
-    let webAccessWanted = null;
-    let webAccessMessage = null;
-    let lastWebAccess = {};
-    function renderWebAccess(status) {
-      lastWebAccess = status;
-      const toggle = document.getElementById("web-access-enabled");
-      const element = document.getElementById("web-access-status");
-      toggle.checked = webAccessBusy ? webAccessWanted === true : status.enabled === true;
-      toggle.disabled = webAccessBusy || status.supported === false;
-      if (webAccessBusy) setMessage(element, "Saving…");
-      else if (webAccessMessage) setMessage(element, webAccessMessage.text, webAccessMessage.kind);
-      else if (status.state === "installed") setMessage(element, "On. The Web Access MCP server is registered. Start a new Claude session to use it.", "success");
-      else if (status.state === "outdated") setMessage(element, status.reason || "The deployed Web Access server is outdated. Toggle off and on to refresh it.", "");
-      else if (status.state === "conflict") setMessage(element, status.reason || "A different pi-web-access entry exists in your Claude config.", "error");
-      else if (status.supported === false) setMessage(element, status.reason || "Node.js 22 or newer is required.", "error");
-      else setMessage(element, status.reason || "Off. The Web Access MCP server is not registered.", "");
-    }
-    async function configureWebAccess() {
-      const toggle = document.getElementById("web-access-enabled");
-      if (webAccessBusy || toggle.disabled) return;
-      const wanted = toggle.checked;
-      webAccessBusy = true; webAccessWanted = wanted; webAccessMessage = null;
-      renderWebAccess(lastWebAccess);
-      try {
-        const result = await apiRequest("/api/auth/web-access/configure", { method: "POST", body: JSON.stringify({ enabled: wanted }) });
-        if (result.ok !== true || result.enabled !== wanted) throw new Error("Web Access could not be configured.");
-        webAccessMessage = { text: wanted
-          ? (result.replaced ? "On. Replaced the previous pi-web-access entry (a backup of the previous config was kept). Start a new Claude session to use it." : "On. Start a new Claude session to use the Web Access MCP server.")
-          : "Off. The Web Access entry was removed from your Claude config; the deployed files were kept.", kind: "success" };
-      } catch (error) {
-        webAccessMessage = { text: error.message || "Web Access could not be configured.", kind: "error" };
-      }
-      webAccessBusy = false; webAccessWanted = null;
-      renderWebAccess(lastWebAccess);
       await refreshStatus();
     }
 
@@ -718,7 +671,6 @@
         setMessage(document.getElementById("macos-service-status"), "Unable to load macOS service status. Configuration is disabled.", "error");
         document.getElementById("project-memory-enabled").disabled = true;
         document.getElementById("coding-discipline-install").disabled = true;
-        document.getElementById("web-access-enabled").disabled = true;
         document.getElementById("hud-install").disabled = true;
         setMessage(document.getElementById("hud-status"), hudMessage || "Unable to check Claude CLI. Please retry.");
         document.getElementById("online-summary-enabled").disabled = true;
@@ -886,7 +838,6 @@
     document.getElementById("macos-service-configure").addEventListener("click", configureMacosService);
     document.getElementById("project-memory-enabled").addEventListener("change", configureProjectMemory);
     document.getElementById("coding-discipline-install").addEventListener("click", installCodingDiscipline);
-    document.getElementById("web-access-enabled").addEventListener("change", configureWebAccess);
 
     for (const provider of providers) {
       document.getElementById(`${provider}-start`).addEventListener("click", () => startLogin(provider));

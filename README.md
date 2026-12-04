@@ -144,7 +144,7 @@ New NVIDIA inference requests cycle through saved keys in the stored order, rest
 
 The gateway merges NVIDIA Build chat models into `/v1/models`. Start a new Claude Code session if `/model` still shows the old catalog. Examples: `anthropic/z-ai/glm-5.3-flash` and `anthropic/nvidia/nemotron-3.5-super-vl-120b-a12b`.
 
-This path uses Pi's NVIDIA Chat Completions provider. Tool and image support vary by model. Token counting is a local estimate; Claude Code's built-in WebSearch is not routed to NVIDIA. An existing `CLAUDE_CODE_MAX_CONTEXT_TOKENS` override is not recalculated when switching models, so keep it within the selected model's limits for long sessions.
+This path uses Pi's NVIDIA Chat Completions provider. Tool and image support vary by model. Token counting is a local estimate; built-in WebSearch uses the bundled Web Access backend automatically. An existing `CLAUDE_CODE_MAX_CONTEXT_TOKENS` override is not recalculated when switching models, so keep it within the selected model's limits for long sessions.
 
 ### Credential storage and import
 
@@ -349,15 +349,12 @@ Status reports installed when the target `SKILL.md` matches the bundle; the butt
 
 **Open a new Claude session after installation.** The skill asks the model to load it before any code change; you can also invoke `/coding-discipline` explicitly. Skill use remains model-driven guidance, not hook enforcement.
 
-## Web Access (MCP)
+## Web Access
 
-**Enable Web Access** on `/login` is an independent toggle that registers the bundled [pi-web-access](https://github.com/nicobailon/pi-web-access) MCP server (MIT, v0.46.0) in your global Claude config for every project. It exposes `web_search`, `fetch_content`, `get_search_content`, and `source_check` over stdio. Search queries and fetched pages go directly to the provider you configure, not through this proxy or an NVIDIA model.
+NVIDIA models use built-in `WebSearch` without enabling anything in `/login`. On the first NVIDIA search, the proxy verifies and imports the bundled [pi-web-access](https://github.com/nicobailon/pi-web-access) search module in process. It does not copy files, register MCP tools, or issue a search at startup. The configured search provider, not NVIDIA, receives the query. GPT native search and built-in `WebFetch` are unchanged.
 
-- The bundle is `web-access/pi-web-access.mjs` (the upstream `dist/mcp-cli.js` bundled with esbuild) plus its MIT `LICENSE`. Provenance and SHA-256 hashes are in [SOURCE.md](web-access/SOURCE.md) and [manifest.json](web-access/manifest.json); the installer verifies the hashes before publishing anything.
-- Enabling deploys the bundle to `<actual CLI config directory>/claude-proxy/pi-web-access/` (default `~/.claude/claude-proxy/pi-web-access/`, respecting `CLAUDE_CONFIG_DIR`; POSIX directories `0700`, files `0600`) and adds one `mcpServers.pi-web-access` stdio entry to `~/.claude.json` (or `<CLI config directory>/.claude.json`). The command is the absolute Node path. On registration, `PI_CODING_AGENT_DIR` uses `<CLI config directory>/pi-web-access/` by default, or an existing `web-search.json` directory under `~/.pi/agent/` or `~/.pi/` if the default directory has no config. Creating or removing a config file does not change an existing registration; toggle off and on to select a new directory.
-- Only that one `mcpServers` entry is changed. The previous global config is backed up byte-for-byte under `claude-proxy/settings-backups/`, re-read before writing to avoid concurrent edits, and replaced atomically. A conflicting `pi-web-access` entry shows as `conflict`; enabling replaces it after backup, while disabling removes only an exactly matching entry. A non-object `mcpServers` is reported and never overwritten.
-- Disabling removes the MCP entry and keeps both the deployed files and your `web-search.json`; re-enabling refreshes the deployment. Requires Node.js 22+. Configure providers in `PI_CODING_AGENT_DIR` (`~/.claude/pi-web-access/web-search.json` by default), for example `openaiApiKey` or `braveApiKey`. Without a config file, keyless DuckDuckGo search and direct fetch are used.
-- This toggle does not edit `settings.json` or change built-in `WebSearch` and `WebFetch` permissions. If an older version left `WebSearch` or `WebFetch` in `permissions.deny`, remove those entries manually if you want to restore the built-in tools. Web Access does not require proxy login. **Open a new Claude session after changing it.**
+- The NVIDIA search route accepts only non-browser loopback JSON clients and allows up to four concurrent searches. Provider credentials and availability still apply.
+- The proxy reads provider settings only from `<CLI config directory>/pi-web-access/web-search.json`, or uses `auto` if the file is absent. Restart the proxy after changing settings. To disable local search, set `"webSearch": { "enabled": false }` in that file (remove any explicit `tools.webSearch.enabled` override). Disabled requests return HTTP 403 with `本地搜索已关闭` without calling the provider.
 
 ## Model selection and API
 
@@ -423,14 +420,15 @@ The request-body limit is 32 MiB. All generation adapters pass a one-hour `timeo
 
 ## Built-in WebSearch
 
-Claude Code's built-in **WebSearch** tool sends its own request whose only tool is `web_search_20250305` (on the wire `tool_choice` is `auto`). The proxy recognizes that request, runs OpenAI's native Responses `web_search` upstream through Pi's payload/event hooks with the search required, and returns the real calls and sources as `server_tool_use` / `web_search_tool_result` blocks (JSON or SSE) with `end_turn`. Claude Code then hands the titles and URLs to the main conversation. `count_tokens` subpaths are never searched.
+Claude Code's built-in **WebSearch** tool sends its own request whose only tool is `web_search_20250305` (on the wire `tool_choice` is `auto`). The proxy recognizes that request and dispatches by the resolved model's provider. It returns real source URLs as `server_tool_use` / `web_search_tool_result` blocks (JSON or SSE) with `end_turn`. Claude Code then hands the titles and URLs to the main conversation. `count_tokens` subpaths are never searched.
 
 | Session model | Where the search runs |
 | --- | --- |
 | GPT (`anthropic/openai/gpt-…`) | The same model and ChatGPT/Codex login (or `OPENAI_API_KEY`) |
 | Copilot Claude (`claude-…`) | The newest Luna in the Copilot catalog, on Copilot `/responses` with the same Copilot login. Copilot's Claude `/v1/messages` endpoint rejects server-side web search (`The use of the web search tool is not supported`), so only this one search step uses a GPT model; the conversation stays on Claude |
+| NVIDIA Build | One local `pi-web-access` search using the configured search provider. No NVIDIA inference call is made for the search. |
 
-- **Results:** Hits come only from the upstream `web_search_call` sources (http/https, de-duplicated); titles come from the upstream URL citations, otherwise the URL is shown. Nothing is extracted from answer text, and Anthropic `encrypted_content` is never fabricated. The upstream's short summary is passed through as text.
+- **Results:** Native searches use the upstream `web_search_call` sources and citations. Local searches use URLs and titles from the search function's structured results. Both de-duplicate links; neither extracts sources from free-form text or fabricates Anthropic `encrypted_content`. A native upstream summary may be included as text.
 - **Zero hits vs. failure:** A completed search with an empty source list returns an empty result ("No links found."). A failed call or a call without a source list returns a `web_search_tool_result_error`. An upstream answer with no search call at all, authentication, rate-limit and network errors return an error instead of an empty result.
 - **Limits:** `allowed_domains` is enforced natively and accepts only plain domain names such as `example.com`. Non-empty `blocked_domains`, `user_location` or any other unknown option is rejected before calling upstream, because it cannot be enforced equivalently. `max_uses` is sent as `max_tool_calls` to Copilot; the ChatGPT/Codex endpoint rejects that parameter, so there the proxy aborts the upstream stream as soon as a search beyond `max_uses` starts and reports it as `max_uses_exceeded`. `search_profile: "fast"` is a latency hint and maps to `search_context_size: "low"`.
 - **Logs:** `Web search completed` records the model, auth kind, search and result counts, and whether the limit was hit; queries and source content are never logged.
