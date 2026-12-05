@@ -212,6 +212,35 @@ for (const id of [glm, nemotron]) {
   });
 }
 
+test("NVIDIA reports cache reads and a prefix ID based on the tools and system sent upstream", async () => {
+  const route = { id: inkling, owned_by: "nvidia", api: "openai-completions" };
+  const tools = [{ name: "lookup", defer_loading: true, input_schema: { type: "object" } }];
+  const messages = [{ role: "user", content: "Find the fixture" }];
+  const loaded = [...messages, { role: "assistant", content: [{ type: "tool_use", id: "toolu_search", name: "ToolSearch", input: { query: "select:lookup" } }] },
+    { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_search", content: [{ type: "tool_reference", tool_name: "lookup" }] }] }];
+  const stats = [];
+  const send = (history, { system = "Fixture instructions", cached, onCacheUsage = (usage) => stats.push(usage) } = {}) =>
+    requestPiModel({ model: inkling, system, messages: history, tools }, { route, apiKey: key, onCacheUsage,
+      fetchImpl: async () => chatSse({ role: "assistant", content: "OK" }, "stop", { prompt_tokens: 100, completion_tokens: 10,
+        ...(cached === undefined ? {} : { prompt_tokens_details: { cached_tokens: cached } }) }) });
+
+  await send(messages);
+  await send(loaded, { cached: 75 });
+  const response = await send([...loaded, { role: "user", content: "Continue with the result" }], { cached: 50 });
+  await send(loaded, { system: "Different instructions" });
+  assert.match(stats[0].prefix_id, /^[0-9a-f]{12}$/);
+  assert.equal(stats[0].cache_read_input_tokens, 0);
+  assert.equal(stats[0].cache_hit_percent, 0);
+  assert.notEqual(stats[0].prefix_id, stats[1].prefix_id, "loading a tool changes the leading wire definitions");
+  assert.equal(stats[1].prefix_id, stats[2].prefix_id, "conversation history is excluded from the fingerprint");
+  assert.notEqual(stats[1].prefix_id, stats[3].prefix_id, "system instructions are part of the fingerprint");
+  assert.deepEqual(stats[1], { model: inkling, auth_kind: "nvidia", prefix_id: stats[1].prefix_id,
+    total_input_tokens: 100, cache_read_input_tokens: 75, cache_creation_input_tokens: 0, uncached_input_tokens: 25, cache_hit_percent: 75 });
+  assert.equal(response.usage.cache_read_input_tokens, 50);
+  const valid = await send(messages, { onCacheUsage: async () => { throw new Error("log failure"); } });
+  assert.equal(valid.content[0].text, "OK");
+});
+
 test("NVIDIA preserves namespaced model IDs and sends an explicit tool_choice of none", async () => {
   const id = "openai/gpt-oss-120b";
   const route = { id, owned_by: "nvidia", api: "openai-completions" };

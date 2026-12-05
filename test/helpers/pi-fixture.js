@@ -27,10 +27,10 @@ function payloadOf(options) {
   return JSON.parse(new Headers(options.headers).get("content-encoding") === "zstd" ? zlib.zstdDecompressSync(options.body).toString() : options.body);
 }
 
-function chatSse(delta, finish) {
+function chatSse(delta, finish, usage = { prompt_tokens: 100, completion_tokens: 10 }) {
   const chunk = (choices, usage) => ({ id: "chat_nvidia", object: "chat.completion.chunk", choices, ...(usage && { usage }) });
   const events = [chunk([{ index: 0, delta, finish_reason: null }]),
-    chunk([{ index: 0, delta: {}, finish_reason: finish }]), chunk([], { prompt_tokens: 100, completion_tokens: 10 })];
+    chunk([{ index: 0, delta: {}, finish_reason: finish }]), chunk([], usage)];
   return new Response(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join("") + "data: [DONE]\n\n",
     { headers: { "Content-Type": "text/event-stream" } });
 }
