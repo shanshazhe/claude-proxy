@@ -227,6 +227,23 @@ test("NVIDIA preserves namespaced model IDs and sends an explicit tool_choice of
   });
 });
 
+test("NVIDIA sends tool_choice none with a deferred tool loaded by native Claude ToolSearch", async () => {
+  const route = { id: glm, owned_by: "nvidia", api: "openai-completions" };
+  const tools = [{ name: "lookup", defer_loading: true, input_schema: { type: "object" } }];
+  const messages = [{ role: "user", content: "Find the tool." }, { role: "assistant", content: [
+    { type: "tool_search_tool_result", tool_use_id: "srvtoolu_search", content: { type: "tool_search_tool_search_result",
+      tool_references: [{ type: "tool_reference", tool_name: "lookup" }] } }
+  ] }, { role: "user", content: "Continue without calling a tool." }];
+  await requestPiModel({ model: glm, tools, messages, tool_choice: { type: "none" } }, {
+    route, apiKey: key, fetchImpl: async (_, options) => {
+      const payload = JSON.parse(options.body);
+      assert.deepEqual(payload.tools.map(({ function: tool }) => tool.name), ["lookup"]);
+      assert.equal(payload.tool_choice, "none");
+      return chatSse({ role: "assistant", content: "text only" }, "stop");
+    }
+  });
+});
+
 test("NVIDIA models without tools get the useful tool history as plain text", async () => {
   const route = { id: glm, owned_by: "nvidia", api: "openai-completions", supports_tools: false };
   const tools = [{ name: "lookup", input_schema: { type: "object" } }];

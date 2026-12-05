@@ -115,8 +115,10 @@ test("Pi emits native effort and its own tool strictness defaults", async () => 
       fetchImpl: async (_, options) => {
         const payload = payloadOf(options);
         assert.deepEqual(payload.reasoning, { summary: "auto", effort: "low" });
-        assert.deepEqual(payload.tools[0].parameters, input_schema);
-        assert.equal(payload.tools[0].strict, kind === "codex" ? null : false);
+        const [declared] = payload.input;
+        assert.equal(declared.type, "additional_tools");
+        assert.deepEqual(declared.tools[0].parameters, input_schema);
+        assert.equal(declared.tools[0].strict, kind === "codex" ? null : false);
         return sse(eventsFor(), true);
       }
     });
@@ -140,15 +142,17 @@ test("Anthropic tools, results, URLs/base64 and accompanying user text survive P
     { role: "user", content: [{ type: "text", text: "follow-up" }, { type: "tool_result", tool_use_id: "call_one", content: [image, { type: "text", text: "result" }] }] }
   ] }, { fetchImpl: async (_, options) => {
     const body = payloadOf(options);
-    assert.equal(body.input[0].content[0].image_url, "data:image/png;base64,AA==");
-    assert.equal(body.input[0].content[1].image_url, "https://example.test/image.png");
-    assert.equal(body.input[1].type, "function_call");
-    assert.equal(body.input[2].type, "function_call_output");
-    assert.equal(body.input[2].output, "result");
-    assert.equal(body.input[3].role, "user");
-    assert.equal(body.input[4].content[0].text, "follow-up");
-    assert.equal(body.tools[0].name, "read");
-    assert.equal(body.tools[0].strict, false, "client schemas must not be strict-normalized upstream");
+    const [declared, ...input] = body.input;
+    assert.equal(input[0].content[0].image_url, "data:image/png;base64,AA==");
+    assert.equal(input[0].content[1].image_url, "https://example.test/image.png");
+    assert.equal(input[1].type, "function_call");
+    assert.equal(input[2].type, "function_call_output");
+    assert.equal(input[2].output, "result");
+    assert.equal(input[3].role, "user");
+    assert.equal(input[4].content[0].text, "follow-up");
+    assert.equal(declared.type, "additional_tools");
+    assert.equal(declared.tools[0].name, "read");
+    assert.equal(declared.tools[0].strict, false, "client schemas must not be strict-normalized upstream");
     return sse(eventsFor());
   } });
 });
@@ -332,8 +336,12 @@ test("custom API endpoints, refusals and max-output truncation retain their publ
   process.env.OPENAI_BASE_URL = "https://custom.example/v1";
   try {
     const refusal = { type: "message", id: "msg_refused", role: "assistant", content: [{ type: "refusal", refusal: "Cannot comply" }] };
-    const result = await request({}, { fetchImpl: async (url) => {
+    const tools = [{ name: "Read", input_schema: { type: "object" } }];
+    const result = await request({ model: "gpt-6.2-sol", tools }, { fetchImpl: async (url, options) => {
       assert.equal(url, "https://custom.example/v1/responses");
+      const payload = payloadOf(options);
+      assert.deepEqual(payload.tools.map(({ name }) => name), ["Read"]);
+      assert.ok(!payload.input.some(({ type }) => type === "additional_tools" || type === "tool_search_output"));
       const events = eventsFor([refusal]);
       events.at(-1).type = "response.incomplete";
       events.at(-1).response.status = "incomplete";
@@ -389,4 +397,51 @@ test("upstream waits for slow downstream delivery instead of buffering the whole
   await new Promise((resolve) => setTimeout(resolve, 20));
   assert.equal(seen, snapshot);
   release(); await pending;
+});
+
+test("ToolSearch loads a deferred tool at its tool_reference without changing GPT's leading tool declaration", async () => {
+  const tool = (name, extra = {}) => ({ name, description: name, input_schema: { type: "object" }, ...extra });
+  const tools = [tool("Read"), tool("DeferredToolPlaceholder", { defer_loading: true })];
+  const load = (id) => [{ role: "assistant", content: [{ type: "tool_use", id, name: "ToolSearch", input: { query: "select:WebFetch" } }] },
+    { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: [{ type: "tool_reference", tool_name: "WebFetch" }] }] }];
+  const payloads = [];
+  const send = (body) => request({ prompt_cache_key: "tool-search", ...body }, {
+    loadAuth: async () => ({ kind: "codex", token: jwt("tool-search"), accountId: "tool-search" }),
+    fetchImpl: async (_, options) => { payloads.push(payloadOf(options)); return sse(eventsFor()); } });
+  await send({ tools });
+  await send({ tools: [...tools, tool("WebFetch", { defer_loading: true })], messages: [{ role: "user", content: "hi" }, ...load("toolu_1"), ...load("toolu_2")] });
+  const declared = (payload) => payload.input.filter((item) => item.type === "additional_tools").map((item) => item.tools.map(({ name }) => name));
+  assert.deepEqual(payloads.map((payload) => payload.tools), [undefined, undefined]);
+  assert.deepEqual(payloads[1].input[0], payloads[0].input[0], "the leading tool declaration does not change");
+  assert.deepEqual(payloads.map(declared), [[["Read"]], [["Read"], ["WebFetch"]]]);
+  const input = payloads[1].input;
+  const added = input.findIndex((item, index) => index > 0 && item.type === "additional_tools");
+  assert.deepEqual(input.slice(1, added).map((item) => item.type || item.role).filter((kind) => kind !== "developer"),
+    ["user", "function_call", "function_call_output"]);
+  assert.deepEqual(input.slice(added + 1).map((item) => item.type || item.role), ["function_call", "function_call_output"]);
+  // Copilot Claude forwards Claude Code's native deferred tools unchanged.
+  const claude = toPiContext({ tools, messages: [{ role: "user", content: "hi" }] }, undefined, true).context;
+  assert.deepEqual(claude.tools.map((item) => item.name), ["Read", "DeferredToolPlaceholder"]);
+});
+
+test("GPT keeps tools discovered by native Claude ToolSearch when switching models", async () => {
+  const lookup = { name: "lookup", defer_loading: true, input_schema: { type: "object" } };
+  await request({ tools: [lookup], messages: [{ role: "user", content: "Find it." }, { role: "assistant", content: [
+    { type: "server_tool_use", id: "srvtoolu_search", name: "tool_search_tool_bm25", input: { query: "lookup" } },
+    { type: "tool_search_tool_result", tool_use_id: "srvtoolu_search", content: { type: "tool_search_tool_search_result",
+      tool_references: [{ type: "tool_reference", tool_name: lookup.name }] } },
+    { type: "tool_use", id: "toolu_lookup", name: lookup.name, input: {} }
+  ] }, { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_lookup", content: "Found it." }] }] }, {
+    loadAuth: async () => ({ kind: "codex", token: jwt("native-search"), accountId: "native-search" }),
+    fetchImpl: async (_, options) => {
+      const { input } = payloadOf(options);
+      const declared = input.findIndex((item) => item.type === "additional_tools" && item.tools.some(({ name }) => name === lookup.name));
+      const call = input.findIndex((item) => item.type === "function_call" && item.name === lookup.name);
+      assert.ok(declared >= 0 && declared < call);
+      assert.equal(input[call + 1].type, "function_call_output");
+      assert.equal(input[call + 1].call_id, input[call].call_id);
+      assert.ok(!JSON.stringify(input).includes("srvtoolu_search"));
+      return sse(eventsFor());
+    }
+  });
 });

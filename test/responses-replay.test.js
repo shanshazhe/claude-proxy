@@ -184,3 +184,38 @@ test("replay entries are cloned, bounded, and oversized opaque metadata is not r
   rememberReplay(oversized, auth, native, { opaque: "x".repeat(16 * 1024 * 1024) }, delivered);
   assert.equal(createReplayReader({ ...oversized, messages: [...oversized.messages, delivered] }, auth)(1), undefined);
 });
+
+const loadFetch = [
+  { role: "assistant", content: [{ type: "tool_use", id: "toolu_load_fetch", name: "ToolSearch", input: { query: "select:WebFetch" } }] },
+  { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_load_fetch", content: [{ type: "tool_reference", tool_name: "WebFetch" }] }] }
+];
+const deferredFetch = (type) => ({ name: "WebFetch", defer_loading: true, input_schema: { type: "object", properties: { target: { type } } } });
+
+test("a deferred tool added later keeps earlier native turns replayable with the fallback key", async () => {
+  const body = { model: "gpt-6-sol", messages: [{ role: "user", content: "Use the fallback cache key." }] };
+  let firstKey;
+  const answer = await requestGpt(body, options({ fetchImpl: async (_, options) => {
+    firstKey = payloadOf(options).prompt_cache_key;
+    return sse(eventsFor(output));
+  } }));
+  const continued = continueWith(body, answer);
+  await requestGpt({ ...continued, tools: [deferredFetch("string")], messages: [...continued.messages, ...loadFetch] },
+    options({ fetchImpl: async (_, options) => {
+      const payload = payloadOf(options);
+      assert.ok(firstKey);
+      assert.equal(payload.prompt_cache_key, firstKey);
+      assert.ok(payload.input.some((item) => item.type === "reasoning"));
+      return sse(eventsFor());
+    } }));
+});
+
+test("changing an already-loaded schema invalidates replay of subsequent turns", () => {
+  const first = request("loaded-schema");
+  const body = { ...first, tools: [deferredFetch("string")], messages: [...first.messages, ...loadFetch] };
+  const delivered = { role: "assistant", content: [{ type: "text", text: "The tool is ready." }] };
+  rememberReplay(body, auth, { status: "completed", output: [text("The tool is ready.")] }, { content: [] }, delivered);
+  const next = { ...body, messages: [...body.messages, delivered] };
+  const index = body.messages.length;
+  assert.ok(createReplayReader(next, auth)(index));
+  assert.equal(createReplayReader({ ...next, tools: [deferredFetch("integer")] }, auth)(index), undefined);
+});

@@ -332,3 +332,23 @@ test("Copilot remembers /responses models for web search and builds Responses au
   assert.ok(responsesAuth.headers["Copilot-Integration-Id"]);
   for (const name of ["Authorization", "Content-Type", "anthropic-version", "anthropic-dangerous-direct-browser-access"]) assert.equal(responsesAuth.headers[name], undefined);
 });
+
+test("ToolSearch results reach Copilot Claude as native tool_reference blocks without a cache marker", async () => {
+  const deferred = { name: "mcp__probe__lantern", description: "probe", input_schema: { type: "object", properties: { zebra: { type: "string" } } }, defer_loading: true };
+  const call = { type: "tool_use", id: "toolu_search", name: "ToolSearch", input: { query: "select:mcp__probe__lantern" } };
+  const result = { type: "tool_result", tool_use_id: call.id, content: [{ type: "tool_reference", tool_name: deferred.name }] };
+  await request({ tools: [{ name: "ToolSearch", input_schema: { type: "object" } }, deferred], messages: [
+    { role: "user", content: "Load the probe tool." },
+    { role: "assistant", content: [call] },
+    { role: "user", content: [result, { type: "text", text: "Continue." }] }
+  ] }, { fetchImpl: async (_url, options) => {
+    const { tools, messages } = JSON.parse(options.body);
+    assert.deepEqual(messages[2], { role: "user", content: [result] });
+    const sent = tools.find((tool) => tool.name === deferred.name);
+    assert.equal(sent.defer_loading, true);
+    assert.equal(sent.cache_control, undefined);
+    assert.ok(tools.find((tool) => tool.name === "ToolSearch").cache_control);
+    assert.ok(!options.body.includes("pi-gateway-native-"));
+    return claudeSse();
+  } });
+});

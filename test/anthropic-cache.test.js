@@ -69,3 +69,10 @@ test("Claude cache diagnostics tolerate zero usage and failing callbacks", () =>
   reportClaudeCacheUsage(body(), {}, (stats) => { assert.equal(stats.cache_hit_percent, 0); });
   assert.doesNotThrow(() => reportClaudeCacheUsage(body(), {}, () => { throw Error("diagnostic failure"); }));
 });
+
+test("Claude places the tool breakpoint on the last non-deferred tool", () => {
+  const original = { ...body(), tools: [...body().tools, { name: "WebFetch", input_schema: { type: "object" }, defer_loading: true }] };
+  const payload = prepareClaudeCache(original);
+  assert.deepEqual(payload.tools[0].cache_control, { type: "ephemeral" });
+  assert.equal(payload.tools[1].cache_control, undefined);
+});

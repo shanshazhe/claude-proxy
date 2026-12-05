@@ -386,6 +386,9 @@ for (const platform of ["mac", "windows"]) {
       assert.equal(body.content.find((b) => b.type === "web_search_tool_result").content[0].url, url);
     }
     assert.deepEqual(searchBackends, ["responses", "local", "responses"]);
+    const directFetch = await fetch(base + "/v1/web-fetch", { method: "POST",
+      headers: { "Content-Type": "application/json" }, body: '{"url":"https://example.test/"}' });
+    assert.equal(directFetch.status, 404, "WebFetch stays a Claude Code client tool");
     assert.deepEqual(fs.readFileSync(settingsFile), settingsBeforeWebAccess, "Web Access must not modify settings.json");
     assert.equal(fs.existsSync(path.join(configRoot, ".claude.json")), false, "integrated search must not register a second search or fetch tool");
     assert.equal(fs.existsSync(path.join(configRoot, "claude-proxy", "pi-web-access")), false, "integrated search loads the repository module without deploying a copy");

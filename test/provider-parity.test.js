@@ -135,24 +135,31 @@ test("Codex parity: public reasoning, parallel tools and byte-exact encrypted re
   assert.deepEqual(current.second.content, [{ type: "text", text: "Both files read. 完成。" }]);
   assert.deepEqual(current.second.usage, { input_tokens: 464, output_tokens: 12, cache_read_input_tokens: 1536 });
   // The old gateway forced false; the new gateway lets Pi serialize Codex's default.
+  // Pi declares the tools in a leading additional_tools item instead of top-level `tools`,
+  // so tools that ToolSearch loads later do not change the prefix.
+  const declared = (payload) => payload.tools || payload.input[0].tools;
   for (const { payload } of old.upstream) assert.equal(payload.tools[0].strict, false);
-  for (const { payload } of current.upstream) assert.equal(payload.tools[0].strict, null);
+  for (const { payload } of current.upstream) {
+    assert.equal(payload.tools, undefined);
+    assert.equal(payload.input[0].type, "additional_tools");
+    assert.equal(declared(payload)[0].strict, null);
+  }
   // Pi places the system prompt in a leading developer item instead of `instructions`
   // (stable prefix for prompt caching). Everything else, including replayed items, is unchanged.
   for (const [index, { payload }] of current.upstream.entries()) {
     assert.equal(old.upstream[index].payload.instructions, "Stable fixture policy");
     assert.equal(payload.instructions, undefined);
-    assert.deepEqual(payload.input, [{ role: "developer", content: "Stable fixture policy" }, ...old.upstream[index].payload.input]);
+    assert.deepEqual(payload.input.slice(1), [{ role: "developer", content: "Stable fixture policy" }, ...old.upstream[index].payload.input]);
   }
   const project = ({ payload, url, authorization, account }) => ({ url, authorization, account,
     model: payload.model, reasoning: payload.reasoning,
-    tools: payload.tools.map(({ strict, ...tool }) => tool),
+    tools: declared(payload).map(({ strict, ...tool }) => tool),
     stream: payload.stream, store: payload.store, prompt_cache_key: payload.prompt_cache_key,
     parallel_tool_calls: payload.parallel_tool_calls, include: payload.include });
   assert.deepEqual(current.upstream.map(project), old.upstream.map(project));
   const second = current.upstream[1].payload;
-  assert.deepEqual(second.input.slice(2, 2 + native.length), native);
-  assert.deepEqual(second.input.slice(2 + native.length), [
+  assert.deepEqual(second.input.slice(3, 3 + native.length), native);
+  assert.deepEqual(second.input.slice(3 + native.length), [
     { type: "function_call_output", call_id: "call_right", output: "contents of right.txt" },
     { type: "function_call_output", call_id: "call_left", output: "contents of left.txt" }
   ]);
@@ -283,8 +290,9 @@ test("Opus → Codex keeps visible history and tool results without sending Clau
   assert.equal(url, "https://chatgpt.com/backend-api/codex/responses");
   assert.equal(headers.get("chatgpt-account-id"), codex.accountId);
   assert.equal(payload.model, gpt);
-  const [policy, user, assistant, call, output, next] = payload.input;
-  assert.equal(payload.input.length, 6);
+  const [declared, policy, user, assistant, call, output, next] = payload.input;
+  assert.equal(payload.input.length, 7);
+  assert.deepEqual([declared.type, declared.tools.map(({ name }) => name)], ["additional_tools", [tool.name]]);
   assert.deepEqual(policy, { role: "developer", content: system });
   assert.deepEqual([user.role, assistant.role, next.role], ["user", "assistant", "user"]);
   assert.equal(user.content[0].text, question);

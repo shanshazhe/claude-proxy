@@ -90,3 +90,17 @@ test("local token estimate includes instructions, tools, Unicode and all message
   assert.equal(estimateInputTokens({ ...body, stream: true, max_tokens: 128000 }), estimateInputTokens(body));
   assert.equal(JSON.stringify(body), original);
 });
+
+test("local token estimate counts deferred schemas only after a successful search reference", () => {
+  const tool = { name: "lookup", defer_loading: true, description: "Fixture schema ".repeat(100), input_schema: { type: "object" } };
+  const body = { tools: [tool], messages: [{ role: "user", content: "Find the tool." }] };
+  assert.equal(estimateInputTokens(body), estimateInputTokens({ ...body, tools: [] }));
+  const content = [{ type: "tool_reference", tool_name: tool.name }];
+  const withResult = (is_error) => ({ ...body, messages: [...body.messages,
+    { role: "assistant", content: [{ type: "tool_use", id: "toolu_search", name: "ToolSearch", input: { query: "select:lookup" } }] },
+    { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_search", content, is_error }] }] });
+  const success = withResult(false);
+  const failure = withResult(true);
+  assert.ok(estimateInputTokens(success) > estimateInputTokens({ ...success, tools: [] }));
+  assert.equal(estimateInputTokens(failure), estimateInputTokens({ ...failure, tools: [] }));
+});
