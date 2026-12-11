@@ -155,17 +155,42 @@ test("session startup allows 15 seconds and adopts a catalog arriving after 3 se
   assert.equal(spawned, true);
 });
 
-test("catalog failures preserve original arguments and spawn errors are reported", async () => {
-  const args = ["--model", "gpt-small", "-p", "hello"];
-  assert.equal(await main({ args, env: {}, fetchImpl: async () => { throw new Error("offline"); },
+test("spawn failures report the executable and error code without exposing arguments", async (t) => {
+  const logs = [];
+  t.mock.method(console, "error", (message) => logs.push(message));
+  const args = ["--model", "gpt-small", "-p", "private prompt"];
+  assert.equal(await main({ args, env: {}, store: { readAuth: () => ({}) },
     probe: async () => ({ claudeCommand: { file: "node.exe", args: ["C:/npm with spaces/cli.js"] } }),
     spawnImpl: (file, actual) => {
       assert.equal(file, "node.exe");
       assert.deepEqual(actual, ["C:/npm with spaces/cli.js", ...args]);
       const child = new EventEmitter();
-      process.nextTick(() => child.emit("error", new Error("ENOENT")));
+      process.nextTick(() => child.emit("error", Object.assign(new Error("private prompt"), { code: "ENOENT" })));
       return child;
     } }), 1);
+  assert.deepEqual(logs, ['claude-launch: could not start "node.exe" (ENOENT)']);
+});
+
+test("launcher distinguishes missing binaries, probe timeouts and invalid version output", async (t) => {
+  const logs = [];
+  t.mock.method(console, "error", (message) => logs.push(message));
+  for (const mode of ["missing", "timeout", "invalid"]) {
+    logs.length = 0;
+    const probe = createSetupProbe({ platform: "darwin", env: { PATH: "/test/bin" }, home: "/test-home",
+      includeClaudeCommand: true, cliOnly: true,
+      fsImpl: { statSync: (file) => ({ isFile: () => mode !== "missing" && file === "/test/bin/claude" }) },
+      execFileImpl(file, args, options, callback) {
+        assert.equal(options.timeout, 1800);
+        callback(mode === "timeout" ? Object.assign(new Error("private stderr"), { killed: true, signal: "SIGTERM", code: null }) : null,
+          "private stdout", "private stderr");
+      } });
+    const spawnImpl = t.mock.fn();
+    assert.equal(await main({ args: ["--continue"], env: {}, store: { readAuth: () => ({}) }, probe, spawnImpl }), 1);
+    assert.equal(spawnImpl.mock.callCount(), 0);
+    const expected = mode === "missing" ? "Claude executable not found" :
+      `version probe failed for "/test/bin/claude" (${mode === "timeout" ? "timeout: 1800 ms" : "invalid version output"})`;
+    assert.deepEqual(logs, [`claude-launch: ${expected}`]);
+  }
 });
 
 test("non-session commands bypass catalog discovery and preserve all arguments and environment", async () => {
