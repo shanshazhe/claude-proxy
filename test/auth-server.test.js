@@ -50,6 +50,27 @@ async function fixture(t, options = {}) {
   return { port, router, page, nonce, store, api };
 }
 
+test("request snapshot APIs list, read and configure with the page nonce only", async (t) => {
+  const id = "a".repeat(64);
+  const calls = [];
+  const snapshots = { list: () => ({ enabled: false, sessions: [{ id }] }), read: (value) => value === id ? '{"model":"m"}' : null,
+    configure: (value) => { calls.push(value); return { enabled: value }; }, clear: async () => { calls.push("clear"); return 3; } };
+  const { port, api } = await fixture(t, { requestSnapshots: snapshots });
+  assert.deepEqual(JSON.parse((await api("/api/auth/request-snapshots")).text), snapshots.list());
+  assert.equal((await api(`/api/auth/request-snapshots/${id}`)).text, '{"model":"m"}');
+  assert.equal((await api(`/api/auth/request-snapshots/${"b".repeat(64)}`)).status, 404);
+  assert.equal((await request(port, `/api/auth/request-snapshots/${id}`)).status, 403);
+  const configure = (body) => api("/api/auth/request-snapshots/configure", { method: "POST", body: JSON.stringify(body) });
+  assert.equal((await configure({ enabled: "yes" })).status, 400);
+  assert.equal((await configure({ enabled: true, extra: 1 })).status, 400);
+  assert.deepEqual(JSON.parse((await configure({ enabled: true })).text), { success: true, requestSnapshots: { enabled: true } });
+  const clear = (body) => api("/api/auth/request-snapshots/clear", { method: "POST", body: JSON.stringify(body) });
+  assert.equal((await clear({ all: true })).status, 400);
+  assert.equal((await request(port, "/api/auth/request-snapshots/clear", { method: "POST", body: "{}", headers: { "Content-Type": "application/json" } })).status, 403);
+  assert.deepEqual(JSON.parse((await clear({})).text), { success: true, removed: 3 });
+  assert.deepEqual(calls, [true, "clear"]);
+});
+
 test("local page and APIs have no wildcard CORS, no-cache and nonce CSP, including OPTIONS", async (t) => {
   const { port, page, nonce, api } = await fixture(t);
   assert.equal(page.headers["cache-control"], "no-store");

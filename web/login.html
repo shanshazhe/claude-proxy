@@ -50,6 +50,22 @@
     [role="tabpanel"][hidden] { display: none; }
     h3 { margin: 18px 0 8px; font-size: 1rem; }
     .table-wrap { overflow-x: auto; }
+    main:has(#panel-sessions:not([hidden])) { width: min(100%, 1280px); }
+    .sessions { display: grid; grid-template-columns: minmax(220px, 320px) 1fr; gap: 14px; align-items: start; }
+    .session-list { padding: 8px; max-height: 75vh; overflow-y: auto; }
+    .session-list ul { list-style: none; margin: 0; padding: 0; }
+    .session-list button { display: block; width: 100%; min-height: 0; margin: 0 0 6px; padding: 10px; text-align: left; font-weight: 400; background: transparent; color: inherit; border: 1px solid transparent; }
+    .session-list button:hover { background: #eef3fb; }
+    .session-list button[aria-current="true"] { border-color: #2457c5; background: #eef3fb; }
+    .session-list strong { display: block; font-size: .92rem; overflow-wrap: anywhere; }
+    .session-list span { display: block; color: #526176; font-size: .82rem; overflow-wrap: anywhere; }
+    .session-view { min-width: 0; }
+    .session-view pre { margin: 0; max-height: 75vh; overflow: auto; font: 12px/1.5 ui-monospace, SFMono-Regular, Consolas, monospace; white-space: pre; }
+    @media (max-width: 820px) { .sessions { grid-template-columns: 1fr; } }
+    @media (prefers-color-scheme: dark) {
+      .session-list button:hover, .session-list button[aria-current="true"] { background: #2a374b; }
+      .session-list span { color: #b2bfd2; }
+    }
     table { width: 100%; border-collapse: collapse; font-size: .92rem; font-variant-numeric: tabular-nums; }
     th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #e4e8ef; white-space: nowrap; }
     td.num, th.num { text-align: right; }
@@ -80,6 +96,7 @@
       <button id="tab-login" class="tab" type="button" role="tab" aria-controls="panel-login" aria-selected="true">Login</button>
       <button id="tab-settings" class="tab" type="button" role="tab" aria-controls="panel-settings" aria-selected="false" tabindex="-1">Settings</button>
       <button id="tab-cache" class="tab" type="button" role="tab" aria-controls="panel-cache" aria-selected="false" tabindex="-1">Prompt Cache</button>
+      <button id="tab-sessions" class="tab" type="button" role="tab" aria-controls="panel-sessions" aria-selected="false" tabindex="-1">Sessions</button>
     </nav>
 
     <div id="panel-login" role="tabpanel" aria-labelledby="tab-login">
@@ -322,13 +339,31 @@
     </section>
     </div>
 
+    <div id="panel-sessions" role="tabpanel" aria-labelledby="tab-sessions" hidden>
+    <section class="card" aria-labelledby="snapshots-heading">
+      <h2 id="snapshots-heading">Request Snapshots</h2>
+      <p class="hint">When on, the proxy saves the latest full /v1/messages request that Claude Code sends for each session to a private local folder, overwriting it on every request and keeping the 50 most recent sessions. Snapshots contain your whole conversation, code and tool output. Turning this off stops saving; existing snapshots stay on disk.</p>
+      <label class="toggle" for="snapshots-enabled"><input id="snapshots-enabled" type="checkbox" disabled> Save request snapshots</label>
+      <p id="snapshots-status" class="status" role="status" aria-live="polite">Loading request snapshots…</p>
+      <button id="snapshots-refresh" class="secondary" type="button">Refresh list</button>
+      <button id="snapshots-clear" class="secondary" type="button">Clear all</button>
+    </section>
+    <div class="sessions">
+      <nav class="card session-list" aria-label="Sessions"><ul id="session-list"></ul></nav>
+      <section class="card session-view" aria-label="Selected session request">
+        <p id="session-meta" class="hint">Select a session to load its latest request.</p>
+        <pre id="session-json"></pre>
+      </section>
+    </div>
+    </div>
+
     <p id="storage-path" class="summary" aria-live="polite">Credential directory: loading…</p>
     <p class="footnote">Local access only. Do not share device codes or API keys.</p>
   </main>
   <script nonce="__AUTH_NONCE__">
     "use strict";
 
-    const tabs = ["login", "settings", "cache"].map((name) => ({ name, tab: document.getElementById("tab-" + name), panel: document.getElementById("panel-" + name) }));
+    const tabs = ["login", "settings", "cache", "sessions"].map((name) => ({ name, tab: document.getElementById("tab-" + name), panel: document.getElementById("panel-" + name) }));
     function selectTab(selected, focus) {
       for (const { name, tab, panel } of tabs) {
         const on = name === selected;
@@ -339,6 +374,7 @@
       if (focus) document.getElementById("tab-" + selected).focus();
       window.history.replaceState(null, "", "#" + selected);
       if (selected === "cache") refreshCacheStats();
+      if (selected === "sessions") refreshSnapshots();
     }
     for (const [i, { name, tab }] of tabs.entries()) {
       tab.addEventListener("click", () => selectTab(name));
@@ -1066,7 +1102,96 @@
     }
     document.getElementById("cache-refresh").addEventListener("click", refreshCacheStats);
 
-    for (const name of ["settings", "cache"]) if (window.location.hash === "#" + name) selectTab(name);
+    let selectedSession = null;
+    let snapshotsBusy = false;
+    function describeSession(entry) {
+      const when = Number.isFinite(entry.savedAt) ? new Date(entry.savedAt).toLocaleString() : "";
+      const size = Number.isSafeInteger(entry.bytes) ? `${(entry.bytes / 1024).toFixed(1)} KiB` : "";
+      return { title: String(entry.session || entry.id.slice(0, 12)), detail: [String(entry.model || ""), `${entry.messages || 0} messages`, size, when].filter(Boolean).join(" · ") };
+    }
+    function renderSnapshots(data) {
+      const toggle = document.getElementById("snapshots-enabled");
+      toggle.checked = data.enabled === true;
+      toggle.disabled = snapshotsBusy;
+      const sessions = Array.isArray(data.sessions) ? data.sessions : [];
+      document.getElementById("session-list").replaceChildren(...sessions.map((entry) => {
+        const item = document.createElement("li");
+        const button = document.createElement("button");
+        button.type = "button";
+        button.setAttribute("aria-current", String(entry.id === selectedSession));
+        const { title, detail } = describeSession(entry);
+        const strong = document.createElement("strong");
+        strong.textContent = title;
+        const meta = document.createElement("span");
+        meta.textContent = detail;
+        const preview = document.createElement("span");
+        preview.textContent = String(entry.preview || "");
+        button.append(strong, meta, preview);
+        button.addEventListener("click", () => loadSession(entry));
+        item.appendChild(button);
+        return item;
+      }));
+      setMessage(document.getElementById("snapshots-status"), `${data.enabled ? "Saving is on." : "Saving is off."} ${sessions.length} saved session${sessions.length === 1 ? "" : "s"}.`);
+    }
+    async function refreshSnapshots() {
+      try { renderSnapshots(await apiRequest("/api/auth/request-snapshots")); }
+      catch (error) { setMessage(document.getElementById("snapshots-status"), error.message || "Request snapshots are unavailable.", "error"); }
+    }
+    async function loadSession(entry) {
+      selectedSession = entry.id;
+      refreshSnapshots();
+      const { title, detail } = describeSession(entry);
+      const meta = document.getElementById("session-meta");
+      const output = document.getElementById("session-json");
+      setMessage(meta, `Loading ${title}…`);
+      output.textContent = "";
+      try {
+        const request = await apiRequest(`/api/auth/request-snapshots/${encodeURIComponent(entry.id)}`, { timeoutMs: 60000 });
+        if (selectedSession !== entry.id) return;
+        output.textContent = JSON.stringify(request, null, 2);
+        setMessage(meta, `${title} · ${detail}`);
+      } catch (error) {
+        if (selectedSession === entry.id) setMessage(meta, error.message || "Unable to load this snapshot.", "error");
+      }
+    }
+    async function configureSnapshots() {
+      const toggle = document.getElementById("snapshots-enabled");
+      snapshotsBusy = true;
+      toggle.disabled = true;
+      try {
+        await apiRequest("/api/auth/request-snapshots/configure", { method: "POST", body: JSON.stringify({ enabled: toggle.checked }) });
+      } catch (error) {
+        toggle.checked = !toggle.checked;
+        setMessage(document.getElementById("snapshots-status"), error.message || "Unable to change request snapshots.", "error");
+        snapshotsBusy = false;
+        toggle.disabled = false;
+        return;
+      }
+      snapshotsBusy = false;
+      await refreshSnapshots();
+    }
+    document.getElementById("snapshots-enabled").addEventListener("change", configureSnapshots);
+    async function clearSnapshots() {
+      const button = document.getElementById("snapshots-clear");
+      if (button.disabled || !window.confirm("Delete all saved request snapshots? This cannot be undone.")) return;
+      button.disabled = true;
+      try {
+        const result = await apiRequest("/api/auth/request-snapshots/clear", { method: "POST", body: "{}" });
+        selectedSession = null;
+        document.getElementById("session-json").textContent = "";
+        setMessage(document.getElementById("session-meta"), "Select a session to load its latest request.");
+        await refreshSnapshots();
+        setMessage(document.getElementById("snapshots-status"), `Deleted ${result.removed || 0} saved session${result.removed === 1 ? "" : "s"}.`, "success");
+      } catch (error) {
+        setMessage(document.getElementById("snapshots-status"), error.message || "Unable to delete request snapshots.", "error");
+      } finally {
+        button.disabled = false;
+      }
+    }
+    document.getElementById("snapshots-refresh").addEventListener("click", refreshSnapshots);
+    document.getElementById("snapshots-clear").addEventListener("click", clearSnapshots);
+
+    for (const name of ["settings", "cache", "sessions"]) if (window.location.hash === "#" + name) selectTab(name);
     refreshStatus();
   </script>
 </body>

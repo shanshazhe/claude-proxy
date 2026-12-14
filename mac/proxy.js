@@ -24,6 +24,7 @@ const { createWebAccessBackend, isLocalWebSearchRequest } = require("../lib/web-
 const { createProjectMemoryGateway } = require("../lib/project-memory-gateway");
 const { createProjectMemoryMaintainer } = require("../lib/project-memory-maintainer");
 const { createCacheStats } = require("../lib/cache-stats");
+const { createRequestSnapshots } = require("../lib/request-snapshots");
 
 const PORT = 8082;
 // As a macOS service, start with a fresh log once it has passed 4 MiB; otherwise launchd keeps appending.
@@ -619,9 +620,12 @@ function recordCacheUsage(requestId, message, usage) {
   logEvent(requestId, message, usage);
   cacheStats.record(usage);
 }
+// 开关打开时按 session 覆盖保存客户端原样发来的请求，供本地页面的 Sessions 标签查看。
+const requestSnapshots = createRequestSnapshots({ onError: (error) => logWarn("snapshots", "Request snapshot write failed", { code: error.code || "error" }) });
 const authRouter = createAuthRouter({
   port: PORT,
   cacheStats,
+  requestSnapshots,
   macosService,
   projectMemory: projectMemoryInstaller,
   codingDiscipline: createCodingDisciplineInstaller({ configRoot: getClaudeConfigRoot() }),
@@ -701,7 +705,9 @@ const server = http.createServer(async (req, res) => {
       if (bodyTooLarge) return;
       try {
         const readOnly = new URL(req.url, "http://localhost").pathname !== "/v1/messages";
-        const body = JSON.parse(Buffer.concat(bodyChunks, bodyBytes).toString("utf8"));
+        const raw = Buffer.concat(bodyChunks, bodyBytes).toString("utf8");
+        const body = JSON.parse(raw);
+        if (!readOnly) requestSnapshots.record(raw, body);
         const prepared = await onlineSummary.prepare(body, { readOnly });
         if (prepared.stats.packed_results || prepared.stats.recalled_results) {
           logEvent(requestId, "Gateway online summary", prepared.stats);
@@ -809,6 +815,8 @@ server.timeout = SERVER_TIMEOUT;
 server.keepAliveTimeout = SERVER_TIMEOUT;
 server.headersTimeout = SERVER_TIMEOUT + 1000;
 syncClaudeSettings();
+// 快照写入只在启动截断点之后开启，VM 导入测试永远不写真实目录。
+requestSnapshots.start();
 // 真实进程信号只在启动截断点之后注册，VM 导入测试不污染主进程。
 server.on("connection", (socket) => {
   proxySockets.add(socket);

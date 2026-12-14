@@ -41,6 +41,7 @@ async function parityGateway(t, { old, route, routes = [route], auth, loadAuth =
     ["lib/model-discovery.js", { createModelDiscovery: () => async () => ({ data: routes }) }],
     ["lib/online-summary.js", { createOnlineSummary: () => ({ prepare: async (body) => ({ body, stats: {} }), getStatus: () => ({}) }), createSummarySettings: () => ({}) }],
     ["lib/summary-model.js", { createSummaryModel: () => ({}) }],
+    ["lib/request-snapshots.js", { createRequestSnapshots: () => ({ record() {}, start() {} }) }],
     ["lib/credential-store.js", { defaultStore: {} }],
     ["lib/auth-server.js", { createAuthRouter: () => async () => false }],
     ["lib/claude-setup.js", { createClaudeSetup: () => ({}), getClaudeConfigRoot: () => fixtureRoot }],
