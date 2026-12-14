@@ -59,6 +59,20 @@ test("Login and Settings tabs toggle their panels", () => {
   assert.equal(page.element("panel-settings").hidden, true);
 });
 
+test("Prompt Cache tab loads stats and renders rows as text", async () => {
+  const page = pageHarness(null, { requestImpl: async (url) => url.endsWith("/api/auth/cache-stats")
+    ? { ok: true, json: async () => ({ models: [{ model: "<b>m1</b>", authKind: "nvidia", requests: 2, totalInputTokens: 400,
+      cacheReadInputTokens: 200, cacheCreationInputTokens: 0, hitPercent: 50 }], recent: [{ at: 0, model: "m1", prefixId: "abc", totalInputTokens: 300, cacheReadInputTokens: 200, hitPercent: 66.7 }] }) }
+    : { ok: true, json: async () => ({}) } });
+  page.element("tab-cache").listeners.click();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(page.element("panel-cache").hidden, false);
+  assert.ok(page.requests.some((request) => request.url.endsWith("/api/auth/cache-stats")));
+  const [row] = page.element("cache-models").children;
+  assert.deepEqual(row.children.map((cell) => cell.textContent), ["<b>m1</b>", "nvidia", "2", "400", "200", "0", "50%"]);
+  assert.equal(page.element("cache-recent").children[0].children[2].textContent, "abc");
+});
+
 test("NVIDIA card keeps one key: saving replaces it and remove clears it", async () => {
   let saved = { configured: false, environmentOverride: false, suffix: "" };
   let environmentOverride = false;

@@ -48,6 +48,11 @@
     .tabs .tab { background: transparent; color: inherit; border-radius: 8px 8px 0 0; border-bottom: 3px solid transparent; }
     .tabs .tab[aria-selected="true"] { border-bottom-color: #2457c5; color: #2457c5; }
     [role="tabpanel"][hidden] { display: none; }
+    h3 { margin: 18px 0 8px; font-size: 1rem; }
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: .92rem; font-variant-numeric: tabular-nums; }
+    th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #e4e8ef; white-space: nowrap; }
+    td.num, th.num { text-align: right; }
     @media (prefers-color-scheme: dark) {
       :root { background: #111722; color: #e7edf7; }
       .intro, .status, .hint, .footnote { color: #b2bfd2; }
@@ -74,6 +79,7 @@
     <nav class="tabs" role="tablist" aria-label="Page sections">
       <button id="tab-login" class="tab" type="button" role="tab" aria-controls="panel-login" aria-selected="true">Login</button>
       <button id="tab-settings" class="tab" type="button" role="tab" aria-controls="panel-settings" aria-selected="false" tabindex="-1">Settings</button>
+      <button id="tab-cache" class="tab" type="button" role="tab" aria-controls="panel-cache" aria-selected="false" tabindex="-1">Prompt Cache</button>
     </nav>
 
     <div id="panel-login" role="tabpanel" aria-labelledby="tab-login">
@@ -186,13 +192,35 @@
     </section>
     </div>
 
+    <div id="panel-cache" role="tabpanel" aria-labelledby="tab-cache" hidden>
+    <section class="card" aria-labelledby="cache-heading">
+      <h2 id="cache-heading">Prompt Cache</h2>
+      <p class="hint">Cache hit rate per model since the proxy started (kept in memory only; cleared on restart). Hit rate = cache-read input tokens ÷ total input tokens.</p>
+      <button id="cache-refresh" class="secondary" type="button">Refresh</button>
+      <p id="cache-status" class="status" role="status" aria-live="polite"></p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Model</th><th>Provider</th><th class="num">Requests</th><th class="num">Input tokens</th><th class="num">Cache read</th><th class="num">Cache write</th><th class="num">Hit rate</th></tr></thead>
+          <tbody id="cache-models"></tbody>
+        </table>
+      </div>
+      <h3>Recent requests</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Time</th><th>Model</th><th>Prefix ID</th><th class="num">Input tokens</th><th class="num">Cache read</th><th class="num">Hit rate</th></tr></thead>
+          <tbody id="cache-recent"></tbody>
+        </table>
+      </div>
+    </section>
+    </div>
+
     <p id="storage-path" class="summary" aria-live="polite">Credential directory: loading…</p>
     <p class="footnote">Local access only. Do not share device codes or API keys.</p>
   </main>
   <script nonce="__AUTH_NONCE__">
     "use strict";
 
-    const tabs = ["login", "settings"].map((name) => ({ name, tab: document.getElementById("tab-" + name), panel: document.getElementById("panel-" + name) }));
+    const tabs = ["login", "settings", "cache"].map((name) => ({ name, tab: document.getElementById("tab-" + name), panel: document.getElementById("panel-" + name) }));
     function selectTab(selected, focus) {
       for (const { name, tab, panel } of tabs) {
         const on = name === selected;
@@ -202,6 +230,7 @@
       }
       if (focus) document.getElementById("tab-" + selected).focus();
       window.history.replaceState(null, "", "#" + selected);
+      if (selected === "cache") refreshCacheStats();
     }
     for (const [i, { name, tab }] of tabs.entries()) {
       tab.addEventListener("click", () => selectTab(name));
@@ -210,7 +239,6 @@
         if (step) { event.preventDefault(); selectTab(tabs[(i + step + tabs.length) % tabs.length].name, true); }
       });
     }
-    if (window.location.hash === "#settings") selectTab("settings");
 
     let nonce = document.querySelector('meta[name="auth-nonce"]').content;
     const apiHeaders = { "X-Auth-Nonce": nonce, "Accept": "application/json" };
@@ -809,6 +837,41 @@
       document.getElementById(`${provider}-start`).addEventListener("click", () => startLogin(provider));
       document.getElementById(`${provider}-copy`).addEventListener("click", () => copyCode(provider));
     }
+    // Fill cells with textContent so upstream strings such as model names are never parsed as HTML.
+    function cacheCell(text, numeric) {
+      const cell = document.createElement("td");
+      cell.textContent = text;
+      if (numeric) cell.className = "num";
+      return cell;
+    }
+    function cacheRow(cells) {
+      const row = document.createElement("tr");
+      row.replaceChildren(...cells);
+      return row;
+    }
+    const formatTokens = (value) => Number(value || 0).toLocaleString();
+    async function refreshCacheStats() {
+      const status = document.getElementById("cache-status");
+      try {
+        const stats = await apiRequest("/api/auth/cache-stats");
+        document.getElementById("cache-models").replaceChildren(...stats.models.map((row) => cacheRow([
+          cacheCell(row.model), cacheCell(row.authKind || "—"), cacheCell(formatTokens(row.requests), true),
+          cacheCell(formatTokens(row.totalInputTokens), true), cacheCell(formatTokens(row.cacheReadInputTokens), true),
+          cacheCell(formatTokens(row.cacheCreationInputTokens), true), cacheCell(`${row.hitPercent}%`, true)])));
+        document.getElementById("cache-recent").replaceChildren(...stats.recent.map((entry) => cacheRow([
+          cacheCell(new Date(entry.at).toLocaleTimeString()), cacheCell(entry.model), cacheCell(entry.prefixId || "—"),
+          cacheCell(formatTokens(entry.totalInputTokens), true), cacheCell(formatTokens(entry.cacheReadInputTokens), true),
+          cacheCell(`${entry.hitPercent}%`, true)])));
+        status.textContent = stats.models.length ? `Updated ${new Date().toLocaleTimeString()}.` : "No model requests since the proxy started.";
+        status.dataset.kind = "";
+      } catch (error) {
+        status.textContent = error.message;
+        status.dataset.kind = "error";
+      }
+    }
+    document.getElementById("cache-refresh").addEventListener("click", refreshCacheStats);
+
+    for (const name of ["settings", "cache"]) if (window.location.hash === "#" + name) selectTab(name);
     refreshStatus();
   </script>
 </body>

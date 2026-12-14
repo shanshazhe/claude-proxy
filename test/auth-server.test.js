@@ -177,6 +177,18 @@ test("root path serves the same local page with Login and Settings tabs", async 
   const rejected = await request(port, "/", { headers: { Host: "evil.example" } });
   assert.equal(rejected.status, 403);
 });
+test("cache stats endpoint returns the in-memory snapshot only to the local page", async (t) => {
+  const snapshot = { models: [{ model: "m1", hitPercent: 50 }], recent: [] };
+  const { port, api } = await fixture(t, { cacheStats: { snapshot: () => snapshot } });
+  const response = await api("/api/auth/cache-stats");
+  assert.equal(response.status, 200);
+  assert.deepEqual(JSON.parse(response.text), snapshot);
+  assert.equal((await request(port, "/api/auth/cache-stats")).status, 403, "missing nonce is rejected");
+});
+test("cache stats endpoint returns empty lists when no stats store is configured", async (t) => {
+  const { api } = await fixture(t);
+  assert.deepEqual(JSON.parse((await api("/api/auth/cache-stats")).text), { models: [], recent: [] });
+});
 test("device start and flow polling use snapshots without invalidating catalogs before success", async (t) => {
   const flows = new Map();
   const started = [];

@@ -22,6 +22,7 @@ const { createCodingDisciplineInstaller } = require("../lib/coding-discipline-in
 const { createWebAccessBackend, isLocalWebSearchRequest } = require("../lib/web-access-install");
 const { createProjectMemoryGateway } = require("../lib/project-memory-gateway");
 const { createProjectMemoryMaintainer } = require("../lib/project-memory-maintainer");
+const { createCacheStats } = require("../lib/cache-stats");
 
 const PORT = 8082;
 const getAvailableModels = createModelDiscovery({
@@ -481,7 +482,7 @@ function requestPiStream(anthropicBody, model, requestId, clientRes, upstreamCon
   const handler = createAnthropicStreamHandler(clientRes, responseHandler, anthropicBody, requestId);
   return requestPiModel(anthropicBody, {
     ...requestOptions, onEvent: handler.applyPiEvent, control: upstreamControl,
-    onCacheUsage: (usage) => logEvent(requestId, "Prompt cache usage", usage)
+    onCacheUsage: (usage) => recordCacheUsage(requestId, "Prompt cache usage", usage)
   }).then(async (message) => {
     await handler.finish(message);
     return message;
@@ -582,7 +583,7 @@ async function answerWebSearch(anthropicBody, search, model, requestId, res, cap
     }
     const result = await runWebSearch(anthropicBody, search, { capabilities, control,
       localBackend: capabilities.search === "web-access" ? webAccess.getSearchBackend() : undefined,
-      onCacheUsage: (usage) => logEvent(requestId, "OpenAI prompt cache usage", usage),
+      onCacheUsage: (usage) => recordCacheUsage(requestId, "OpenAI prompt cache usage", usage),
       onReplayFailure: (counts) => logEvent(requestId, "Codex replay failure", counts) });
     stopKeepAlive();
     logEvent(requestId, "Web search completed", { model: result.model, auth_kind: result.authKind, searches: result.searches, results: result.hits, capped: result.capped });
@@ -606,8 +607,15 @@ const projectMemoryInstaller = createProjectMemoryInstaller({ configRoot: getCla
 const claudeLauncherInstaller = createClaudeLauncherInstaller({ store: credentialStore });
 const claudeSetup = createClaudeSetup({ store: credentialStore, getGptModels, launcherInstaller: claudeLauncherInstaller });
 const webAccess = createWebAccessBackend({ configRoot: getClaudeConfigRoot() });
+// 缓存统计既写日志，也保留在内存里供本地页面的 Prompt Cache 标签查看。
+const cacheStats = createCacheStats();
+function recordCacheUsage(requestId, message, usage) {
+  logEvent(requestId, message, usage);
+  cacheStats.record(usage);
+}
 const authRouter = createAuthRouter({
   port: PORT,
+  cacheStats,
   macosService,
   projectMemory: projectMemoryInstaller,
   codingDiscipline: createCodingDisciplineInstaller({ configRoot: getClaudeConfigRoot() }),
@@ -750,7 +758,7 @@ const server = http.createServer(async (req, res) => {
             const anthropicResp = await requestPiModel(anthropicBody, {
               ...requestOptions, control,
               onResponse: (_message, headers) => { responseHeaders = headers; },
-              onCacheUsage: (usage) => logEvent(requestId, "Prompt cache usage", usage)
+              onCacheUsage: (usage) => recordCacheUsage(requestId, "Prompt cache usage", usage)
             });
             if (res.destroyed || res.writableEnded) return;
             const response = { ...anthropicResp, model: clientModel };

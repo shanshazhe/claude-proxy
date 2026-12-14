@@ -44,7 +44,7 @@ Claude Code / Anthropic Messages client
 - All three paths use Pi's model registry and `Models.stream()` with a normalized transcript. The gateway routes by catalog provider and API metadata.
 - Token counting and server search are separate operations. Counting uses the native read-only endpoint where registered and a marked local estimate otherwise; it never invokes generation. Search uses a registered Pi-backed capability on the same account.
 - `/v1/models` merges the live catalogs for the configured credentials. Pi's bundled metadata can describe a listed model but does not make unavailable models appear.
-- The local page (`/`, also `/login`) has a **Login** tab for device authorization and API keys, and a **Settings** tab for CLI routing, Statusline setup, Online Summary settings, optional macOS service registration, and the gateway-maintained Project Code Memory switch. It does not collect account passwords. Login, credential storage, and the `OPENAI_API_KEY` override priority remain gateway-managed.
+- The local page (`/`, also `/login`) has a **Login** tab for device authorization and API keys, a **Settings** tab for CLI routing, Statusline setup, Online Summary settings, optional macOS service registration, and the gateway-maintained Project Code Memory switch, and a **Prompt Cache** tab with per-model cache hit rates. It does not collect account passwords. Login, credential storage, and the `OPENAI_API_KEY` override priority remain gateway-managed.
 - The proxy remains CommonJS and loads the official Pi package through dynamic `import()`. `npm ci` installs it without a local patch. The gateway uses Pi's public hooks to preserve Claude-native fields, map available upstream errors, and collect native items for replay and WebSearch; it does not rewrite upstream SSE. Responses requests use Pi's tool schema defaults. If the client explicitly enables thinking without an effort, the gateway asks Pi for `medium`; Pi applies the model's supported level. The gateway rejects completed generation turns whose text or tool calls appear only in a Responses terminal event, rather than synthesizing content missing from Pi's output. For nested context-limit errors intercepted by the OpenAI SDK, it observes the structured code without modifying the SSE bytes, so Claude Code can compact and retry.
 
 Source layout: `lib/` contains provider, login, secure storage, setup, and cache modules; `web/login.html` is the local page; `mac/` and `windows/` contain platform proxies and launchers; `scripts/` contains feature-toggle utilities; and `test/` contains offline tests. The two `proxy.js` files are identical.
@@ -394,6 +394,7 @@ Main endpoints:
 | `GET /features` | Read-only Online Summary status (`onlineSummary`, `summaryModel`) |
 | `GET /`, `GET /login` | Local page: **Login** tab (accounts) and **Settings** tab (CLI and feature configuration); `/#settings` opens Settings directly |
 | `GET /api/auth/status` | Nonce-protected credential / CLI / Statusline / Online Summary / service / Project Code Memory status; never returns tokens |
+| `GET /api/auth/cache-stats` | Nonce-protected in-memory prompt cache statistics (per-model totals and recent requests) for the **Prompt Cache** tab; no request content |
 | `POST /api/auth/chatgpt/start` | Starts ChatGPT device authorization; the page sends `{}` |
 | `POST /api/auth/copilot/start` | Starts Copilot device authorization; the page sends `{}` |
 | `GET /api/auth/flow/<id>` | Device-flow status snapshot |
@@ -449,6 +450,8 @@ Responses `input_tokens_details.cached_tokens` maps to Anthropic `usage.cache_re
 Unless an explicit top-level `cache_control` or a disable switch is present, the proxy adds `ephemeral` annotations to eligible tools, system content, and the last user content, respecting existing markers and TTL ordering. It allows at most four block markers and does not overwrite existing annotations. Long-before-short ordering and neighboring TTLs remain compatible.
 
 Copilot's native usage fields, including `cache_read_input_tokens` and `cache_creation_input_tokens`, are preserved in the Anthropic JSON / SSE output assembled from Pi results and native metadata. The Claude adapter retains existing cache preparation, explicit markers, and native thinking signatures without using GPT's Responses replay cache. A failing statistics callback does not interrupt the response.
+
+The **Prompt Cache** tab on the local page shows the cache hit rate (cache-read input tokens ÷ total input tokens) per model and provider for GPT, Copilot Claude, and NVIDIA requests, plus the most recent 20 requests with their `prefix_id`. The same records are still written to the log as `Prompt cache usage` / `OpenAI prompt cache usage`. The statistics are kept in memory only and reset when the proxy restarts.
 
 ### Responses replay and other local caches
 
