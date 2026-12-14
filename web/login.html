@@ -129,6 +129,32 @@
       </div>
       <p id="nvidia-result" class="status" role="status" aria-live="polite"></p>
     </section>
+
+    <section class="card" aria-labelledby="zai-heading">
+      <h2 id="zai-heading">Z.ai (global)</h2>
+      <p id="zai-status" class="status" role="status" aria-live="polite">Loading Z.ai status…</p>
+      <label for="zai-api-key">Z.ai Coding Plan API key (api.z.ai)</label>
+      <input id="zai-api-key" type="password" autocomplete="off" spellcheck="false" disabled>
+      <div class="row">
+        <button id="zai-save" type="button" disabled>Save API key</button>
+        <button id="zai-remove" type="button" class="secondary" disabled hidden>Remove saved key</button>
+      </div>
+      <p class="hint">Only one key is kept; saving replaces it. The key is checked on the first model request, not when saved.</p>
+      <p id="zai-result" class="status" role="status" aria-live="polite"></p>
+    </section>
+
+    <section class="card" aria-labelledby="zai-coding-cn-heading">
+      <h2 id="zai-coding-cn-heading">Z.ai Coding CN</h2>
+      <p id="zai-coding-cn-status" class="status" role="status" aria-live="polite">Loading Z.ai Coding CN status…</p>
+      <label for="zai-coding-cn-api-key">Z.ai Coding Plan API key (open.bigmodel.cn)</label>
+      <input id="zai-coding-cn-api-key" type="password" autocomplete="off" spellcheck="false" disabled>
+      <div class="row">
+        <button id="zai-coding-cn-save" type="button" disabled>Save API key</button>
+        <button id="zai-coding-cn-remove" type="button" class="secondary" disabled hidden>Remove saved key</button>
+      </div>
+      <p class="hint">Only one key is kept; saving replaces it. The key is checked on the first model request, not when saved.</p>
+      <p id="zai-coding-cn-result" class="status" role="status" aria-live="polite"></p>
+    </section>
     </div>
 
     <div id="panel-settings" role="tabpanel" aria-labelledby="tab-settings" hidden>
@@ -301,6 +327,7 @@
       const copilot = status.copilot || {};
       setMessage(document.getElementById("copilot-status"), copilot.configured ? "GitHub Copilot is configured." : "GitHub Copilot is not configured yet.", copilot.configured ? "success" : "");
       renderNvidiaStatus(status.nvidia);
+      for (const provider of zaiProviders) renderZaiStatus(provider, status[provider]);
       document.getElementById("storage-path").textContent = `Credential directory: ${String(status.storagePath || "managed by the local service")}`;
     }
 
@@ -340,6 +367,51 @@
         setMessage(result, error.httpStatus ? error.message : "Unable to update the NVIDIA key. Please try again.", "error");
       } finally {
         nvidiaBusy = false;
+        await refreshStatus();
+      }
+    }
+
+    // One script for both Z.ai cards; element ids are prefixed with the provider name.
+    const zaiProviders = ["zai", "zai-coding-cn"];
+    const zaiNames = { "zai": { name: "Z.ai", env: "ZAI_API_KEY" }, "zai-coding-cn": { name: "Z.ai Coding CN", env: "ZAI_CODING_CN_API_KEY" } };
+    const zaiState = { "zai": { status: undefined, busy: false }, "zai-coding-cn": { status: undefined, busy: false } };
+    function renderZaiStatus(provider, status) {
+      const state = zaiState[provider];
+      state.status = status;
+      const { name, env } = zaiNames[provider];
+      const input = document.getElementById(`${provider}-api-key`);
+      const remove = document.getElementById(`${provider}-remove`);
+      const supported = typeof status?.suffix === "string";
+      input.disabled = !supported || status.environmentOverride || state.busy;
+      document.getElementById(`${provider}-save`).disabled = input.disabled;
+      remove.hidden = !supported || !status.configured || status.environmentOverride || state.busy;
+      remove.disabled = remove.hidden;
+      setMessage(document.getElementById(`${provider}-status`), !status ? `${name} status is unavailable.`
+        : !supported ? `Restart the local proxy to manage the saved ${name} key.`
+          : status.environmentOverride ? `${env} is set in the proxy environment and takes precedence.`
+          : status.configured ? `${name} is configured (saved key ••••${status.suffix}).` : `No ${name} key is saved.`, status?.configured ? "success" : "");
+    }
+
+    async function saveZaiKey(provider, remove) {
+      const state = zaiState[provider];
+      const input = document.getElementById(`${provider}-api-key`);
+      if (input.disabled || (remove && !state.status?.configured)) return;
+      const result = document.getElementById(`${provider}-result`);
+      const apiKey = remove ? "" : input.value.trim();
+      if (!remove && !apiKey) { setMessage(result, `Enter a ${zaiNames[provider].name} API key.`, "error"); return; }
+      state.busy = true;
+      if (!remove) input.value = "";
+      renderZaiStatus(provider, state.status);
+      setMessage(result, remove ? "Removing the saved key…" : "Saving the key…");
+      try {
+        const body = remove ? { provider, remove: true } : { provider, apiKey };
+        const response = await apiRequest("/api/auth/zai/configure", { method: "POST", body: JSON.stringify(body), timeoutMs: 15000 });
+        setMessage(result, remove ? (response.changed ? "Saved key removed." : "No saved key to remove.")
+          : "Key saved. Start a new Claude Code session if /model still shows the old list.", "success");
+      } catch (error) {
+        setMessage(result, error.httpStatus ? error.message : `Unable to update the ${zaiNames[provider].name} key. Please try again.`, "error");
+      } finally {
+        state.busy = false;
         await refreshStatus();
       }
     }
@@ -659,6 +731,7 @@
           setMessage(document.getElementById(id), "Unable to load status. Make sure the local service is running, then try again.", "error");
         }
         renderNvidiaStatus(undefined);
+        for (const provider of zaiProviders) renderZaiStatus(provider, undefined);
         document.getElementById("storage-path").textContent = "Credential directory: temporarily unavailable";
         document.getElementById("macos-service-configure").disabled = true;
         setMessage(document.getElementById("macos-service-status"), "Unable to load macOS service status. Configuration is disabled.", "error");
@@ -815,6 +888,10 @@
 
     document.getElementById("nvidia-save").addEventListener("click", () => saveNvidiaKey(false));
     document.getElementById("nvidia-remove").addEventListener("click", () => saveNvidiaKey(true));
+    for (const provider of zaiProviders) {
+      document.getElementById(`${provider}-save`).addEventListener("click", () => saveZaiKey(provider, false));
+      document.getElementById(`${provider}-remove`).addEventListener("click", () => saveZaiKey(provider, true));
+    }
     document.getElementById("cli-configure").addEventListener("click", () => configureSetup("cli", "/api/auth/claude/configure"));
     document.getElementById("hud-install").addEventListener("change", installHud);
     document.getElementById("online-summary-enabled").addEventListener("change", () =>

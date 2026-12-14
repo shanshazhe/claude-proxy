@@ -33,14 +33,18 @@ test("local credential availability validates structure without refreshing, migr
     [{ openai: {}, "openai-codex": { ...oauth, loginVersion: "new" } }, {}, true, false],
     [{}, { NVIDIA_API_KEY: " key " }, false, false, true],
     [{}, { NVIDIA_API_KEY: " \t" }, false, false],
-    [{}, { NVIDIA_API_KEY: 123 }, false, false]
+    [{}, { NVIDIA_API_KEY: 123 }, false, false],
+    [{ zai: { type: "api_key", key: " zai-key " } }, {}, false, false, false, true],
+    [{ zai: { type: "api_key", key: " " }, "zai-coding-cn": { type: "oauth", key: "x" } }, {}, false, false],
+    [{}, { ZAI_CODING_CN_API_KEY: " cn-key " }, false, false, false, false, true],
+    [{}, { ZAI_API_KEY: " \t", ZAI_CODING_CN_API_KEY: 1 }, false, false]
   ];
   for (const invalid of [null, {}, { ...api, key: " " }, { ...api, key: 1 },
     { ...oauth, access: " " }, { ...oauth, refresh: "\t" }, { ...oauth, expires: "0" },
     { ...oauth, expires: Infinity }, { ...oauth, expires: NaN }]) {
     cases.push([{ openai: invalid, "github-copilot": invalid }, {}, false, false]);
   }
-  for (const [auth, env, openai, copilot, nvidia = false] of cases) {
+  for (const [auth, env, openai, copilot, nvidia = false, zai = false, zaiCodingCn = false] of cases) {
     let reads = 0;
     const store = {
       readAuth(options) { reads++; assert.deepEqual(options, { readOnly: true }); return auth; },
@@ -49,7 +53,7 @@ test("local credential availability validates structure without refreshing, migr
       saveLogin() { assert.fail("must not save"); }
     };
     const before = JSON.stringify(auth);
-    assert.deepEqual(readCredentialAvailability({ env, store }), { openai, "github-copilot": copilot, nvidia });
+    assert.deepEqual(readCredentialAvailability({ env, store }), { openai, "github-copilot": copilot, nvidia, zai, "zai-coding-cn": zaiCodingCn });
     assert.equal(reads, 1);
     assert.equal(JSON.stringify(auth), before);
   }

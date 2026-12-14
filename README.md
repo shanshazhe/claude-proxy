@@ -146,6 +146,23 @@ The gateway merges NVIDIA Build chat models into `/v1/models`. Start a new Claud
 
 This path uses Pi's NVIDIA Chat Completions provider. Tool and image support vary by model. Token counting is a local estimate; built-in WebSearch uses the bundled Web Access backend automatically. An existing `CLAUDE_CODE_MAX_CONTEXT_TOKENS` override is not recalculated when switching models, so keep it within the selected model's limits for long sessions.
 
+### Z.ai Coding Plan API keys
+
+Z.ai has two Coding Plan endpoints, taken from Pi's bundled providers. Their keys are not interchangeable, so each has its own card on the **Login** tab:
+
+| Card | Provider | Endpoint | Environment override |
+| --- | --- | --- | --- |
+| **Z.ai (global)** | `zai` | `https://api.z.ai/api/coding/paas/v4` | `ZAI_API_KEY` |
+| **Z.ai Coding CN** | `zai-coding-cn` | `https://open.bigmodel.cn/api/coding/paas/v4` | `ZAI_CODING_CN_API_KEY` |
+
+Paste the key and click **Save API key**. Each endpoint keeps one key: saving replaces it, and **Remove saved key** deletes it. The page checks only the key format; the first model request verifies the key with Z.ai. The page shows only the last four characters. When an environment override is set, that card becomes read-only.
+
+Once a key exists, the gateway adds that endpoint's models from Pi's bundled catalog to `/v1/models`; there is no upstream model list call. Both endpoints share model names, so IDs carry the provider, for example `anthropic/zai/glm-5.3` and `anthropic/zai-coding-cn/glm-5.3`; the vendor name (`glm-5.3`) is what is sent upstream.
+
+**Caching.** Like Pi, the gateway relies on Z.ai's automatic prompt prefix caching and sends no `prompt_cache_key`, retention field, or `cache_control`, even if `PI_CACHE_RETENTION=long` is set. Cache reads come from `usage.prompt_tokens_details.cached_tokens`, are returned as `cache_read_input_tokens`, logged as `Prompt cache usage`, and shown on the **Prompt Cache** tab. Z.ai reports no cache writes. Keeping the system prompt and tools unchanged keeps the prefix cacheable.
+
+**Thinking.** When the client enables or adapts thinking, the request sends Z.ai `thinking` with `clear_thinking: false` and, on models that support it, `reasoning_effort` from `output_config.effort` (default medium, clamped to the model). Otherwise thinking is disabled. Earlier reasoning is not sent back upstream. Token counting is a local estimate, built-in WebSearch uses the bundled Web Access backend, and upstream errors such as 429 are returned without a retry.
+
 ### Credential storage and import
 
 The default store is:
@@ -395,6 +412,7 @@ Main endpoints:
 | `GET /`, `GET /login` | Local page: **Login** tab (accounts) and **Settings** tab (CLI and feature configuration); `/#settings` opens Settings directly |
 | `GET /api/auth/status` | Nonce-protected credential / CLI / Statusline / Online Summary / service / Project Code Memory status; never returns tokens |
 | `GET /api/auth/cache-stats` | Nonce-protected in-memory prompt cache statistics (per-model totals and recent requests) for the **Prompt Cache** tab; no request content |
+| `POST /api/auth/zai/configure` | Nonce-protected Z.ai key update: `{ "provider": "zai" or "zai-coding-cn", "apiKey": "..." }` or `{ "provider": ..., "remove": true }` |
 | `POST /api/auth/chatgpt/start` | Starts ChatGPT device authorization; the page sends `{}` |
 | `POST /api/auth/copilot/start` | Starts Copilot device authorization; the page sends `{}` |
 | `GET /api/auth/flow/<id>` | Device-flow status snapshot |
@@ -469,7 +487,7 @@ Online Summary keeps large tool outputs from filling your main model's context. 
 
 Up to 20 excerpts of up to 40 lines are included, without repeating overlapping lines, within half of the original size (4,000 to 12,000 characters). Excerpts that do not fit are listed by line range and reason so the main model can jump straight to them.
 
-**Summary model.** By default the proxy picks the newest Luna model (for example `gpt-6-luna`, which needs ChatGPT login or `OPENAI_API_KEY`) and falls back to the newest Haiku model (Copilot). The detection is cached until the proxy restarts. You can choose another GPT or Copilot Claude model on the **Settings** tab; a chosen model is tried first and falls back to Luna, then Haiku, if it fails. Each summary has a 30-second timeout. Outputs over 1 MiB are sent to the model as their first and last ~512 KiB with the omitted line range noted. If every model fails, the original output is kept.
+**Summary model.** By default the proxy picks the newest Luna model (for example `gpt-6-luna`, which needs ChatGPT login or `OPENAI_API_KEY`) and falls back to the newest Haiku model (Copilot). The detection is cached until the proxy restarts. You can choose another GPT, Copilot Claude, or Z.ai model (when a Z.ai key is saved) on the **Settings** tab; a chosen model is tried first and falls back to Luna, then Haiku, if it fails. Each summary has a 30-second timeout. Outputs over 1 MiB are sent to the model as their first and last ~512 KiB with the omitted line range noted. If every model fails, the original output is kept.
 
 GPT and Claude summaries and background completions use the same Pi dispatcher as generation, with replay disabled (`remember: false`) and agent initiation (`agent: true`, setting Copilot's `X-Initiator: agent`). This is a single model request per attempt, not a second agent loop; existing model selection, prompts, settings, and fallback controls are unchanged.
 
@@ -525,6 +543,7 @@ Pass these variables to the **proxy process**, not just to another terminal runn
 | --- | --- |
 | `OPENAI_API_KEY` | Uses an OpenAI API key instead of stored ChatGPT credentials; never persisted |
 | `NVIDIA_API_KEY` | Overrides the saved NVIDIA Build key; the environment value is never persisted |
+| `ZAI_API_KEY` / `ZAI_CODING_CN_API_KEY` | Override the saved Z.ai global / Z.ai Coding CN key; the environment value is never persisted |
 | `OPENAI_BASE_URL` | Base URL for `/models` and `/responses` in API-key mode; defaults to `https://api.openai.com/v1` and does not replace official Codex / ChatGPT OAuth endpoints |
 | `PI_AUTH_FILE` | Explicit read-only import source at startup; an existing destination is never overwritten |
 | `CLAUDE_CONFIG_DIR` | Actual CLI settings root; private backups, Statusline generations, and service state/logs live under its `claude-proxy/` directory; defaults to `~/.claude` |

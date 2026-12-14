@@ -142,6 +142,22 @@ test("default model and selectable list come from the catalog without failing th
   assert.deepEqual(await broken.listModels(), []);
 });
 
+test("Z.ai models can be chosen and called for summaries; NVIDIA Chat Completions models cannot", async () => {
+  const rows = [{ id: "zai-coding-cn/glm-5.3", api: "openai-completions", owned_by: "zai-coding-cn" },
+    { id: "z-ai/glm5", api: "openai-completions", owned_by: "nvidia" }, { id: "claude-haiku-5.5", api: "anthropic-messages" }];
+  const tried = [];
+  const model = createSummaryModel({ getAvailableModels: async () => ({ object: "list", data: rows }),
+    getPreferredModel: () => "zai-coding-cn/glm-5.3",
+    requestModelImpl: async (body, { route }) => {
+      tried.push(body.model);
+      assert.equal(route.owned_by, "zai-coding-cn");
+      return { content: [{ type: "text", text: reply }] };
+    } });
+  assert.deepEqual(await model.listModels(), ["claude-haiku-5.5", "zai-coding-cn/glm-5.3"]);
+  assert.equal((await model.summarize("a\nb", null)).model, "zai-coding-cn/glm-5.3");
+  assert.deepEqual(tried, ["zai-coding-cn/glm-5.3"]);
+});
+
 test("complete tries Luna then Haiku with the given system prompt, ignores the preferred model and returns null when all fail", async () => {
   const requests = [];
   const fetchImpl = async () => { throw new Error("Completion must use the shared dispatcher"); };

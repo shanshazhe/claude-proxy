@@ -162,6 +162,47 @@ test("NVIDIA environment override makes the web key controls read-only", async (
   assert.equal(fs.existsSync(store.authFile), false);
 });
 
+test("Z.ai keys are saved per endpoint after a format check, never returned, and removable", async (t) => {
+  const changes = [];
+  const { api, page, store } = await fixture(t, { env: {}, onCredentialsChanged: (provider) => changes.push(provider),
+    fetchImpl: () => assert.fail("Z.ai keys are not validated online") });
+  for (const provider of ["zai", "zai-coding-cn"]) assert.ok(page.text.includes(`id="${provider}-api-key" type="password"`));
+  const route = "/api/auth/zai/configure";
+  const post = (body, headers) => api(route, { method: "POST", body: JSON.stringify(body), headers });
+  const secret = "fixture-zai.global-key";
+  assert.equal((await post({ provider: "zai", apiKey: secret }, { Origin: "https://evil.example" })).status, 403);
+  for (const body of [{ apiKey: secret }, { provider: "nvidia", apiKey: secret }, { provider: "zai", apiKey: "short" },
+    { provider: "zai", apiKey: "has space inside" }, { provider: "zai", apiKey: secret, remove: true }, { provider: ["zai"], apiKey: secret }]) {
+    assert.equal((await post(body)).status, 400, JSON.stringify(body));
+  }
+  assert.deepEqual(JSON.parse((await post({ provider: "zai", apiKey: ` ${secret} ` })).text), { success: true, changed: true });
+  assert.equal((await post({ provider: "zai-coding-cn", apiKey: "fixture-cn-key-9876" })).status, 200);
+  const status = await api("/api/auth/status");
+  const parsed = JSON.parse(status.text);
+  assert.deepEqual(parsed.zai, { configured: true, environmentOverride: false, suffix: "-key" });
+  assert.deepEqual(parsed["zai-coding-cn"], { configured: true, environmentOverride: false, suffix: "9876" });
+  assert.ok(!status.text.includes(secret));
+  assert.equal(store.readAuth().zai.key, secret);
+  assert.equal(JSON.parse((await post({ provider: "zai", remove: true })).text).changed, true);
+  assert.equal(JSON.parse((await post({ provider: "zai", remove: true })).text).changed, false);
+  assert.equal(store.readAuth().zai, undefined);
+  assert.equal(store.readAuth()["zai-coding-cn"].key, "fixture-cn-key-9876", "the other endpoint is untouched");
+  assert.deepEqual(changes, ["zai", "zai-coding-cn", "zai"]);
+});
+
+test("a Z.ai environment key makes only that endpoint's controls read-only", async (t) => {
+  const { api, store } = await fixture(t, { env: { ZAI_CODING_CN_API_KEY: "fixture-env-cn-key" } });
+  const parsed = JSON.parse((await api("/api/auth/status")).text);
+  assert.deepEqual(parsed["zai-coding-cn"], { configured: true, environmentOverride: true, suffix: "" });
+  assert.deepEqual(parsed.zai, { configured: false, environmentOverride: false, suffix: "" });
+  const post = (body) => api("/api/auth/zai/configure", { method: "POST", body: JSON.stringify(body) });
+  const blocked = await post({ provider: "zai-coding-cn", remove: true });
+  assert.equal(blocked.status, 409);
+  assert.match(JSON.parse(blocked.text).error, /ZAI_CODING_CN_API_KEY/);
+  assert.equal(fs.existsSync(store.authFile), false);
+  assert.equal((await post({ provider: "zai", apiKey: "fixture-global-key" })).status, 200);
+});
+
 test("localhost IPv4 and IPv6 page access works with explicit loopback Hosts", async (t) => {
   const { port } = await fixture(t);
   for (const hostname of ["localhost", "127.0.0.1", "::1"]) {

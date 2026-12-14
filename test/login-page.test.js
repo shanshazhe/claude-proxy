@@ -73,6 +73,35 @@ test("Prompt Cache tab loads stats and renders rows as text", async () => {
   assert.equal(page.element("cache-recent").children[0].children[2].textContent, "abc");
 });
 
+test("Z.ai cards save and remove each endpoint's key independently", async () => {
+  const saved = { "zai": { configured: false, environmentOverride: false, suffix: "" },
+    "zai-coding-cn": { configured: false, environmentOverride: true, suffix: "" } };
+  const page = pageHarness(null, { status: () => ({ ...saved }),
+    configure: (url, options) => {
+      assert.ok(url.endsWith("/zai/configure"));
+      const body = JSON.parse(options.body);
+      saved[body.provider] = body.remove ? { configured: false, environmentOverride: false, suffix: "" }
+        : { configured: true, environmentOverride: false, suffix: body.apiKey.slice(-4) };
+      return response({ success: true, changed: true });
+    } });
+  await page.refresh();
+  const postBodies = () => page.requests.filter((call) => call.options.method === "POST").map((call) => JSON.parse(call.options.body));
+  assert.equal(page.element("zai-status").textContent, "No Z.ai key is saved.");
+  assert.equal(page.element("zai-coding-cn-status").textContent, "ZAI_CODING_CN_API_KEY is set in the proxy environment and takes precedence.");
+  assert.equal(page.element("zai-coding-cn-api-key").disabled, true);
+
+  page.element("zai-api-key").value = " fixture-zai-page ";
+  await page.element("zai-save").listeners.click();
+  assert.deepEqual(postBodies(), [{ provider: "zai", apiKey: "fixture-zai-page" }]);
+  assert.equal(page.element("zai-api-key").value, "");
+  assert.equal(page.element("zai-status").textContent, "Z.ai is configured (saved key ••••page).");
+  assert.doesNotMatch(page.element("zai-result").textContent, /fixture-zai/);
+
+  await page.element("zai-remove").listeners.click();
+  assert.deepEqual(postBodies().at(-1), { provider: "zai", remove: true });
+  assert.equal(page.element("zai-status").textContent, "No Z.ai key is saved.");
+});
+
 test("NVIDIA card keeps one key: saving replaces it and remove clears it", async () => {
   let saved = { configured: false, environmentOverride: false, suffix: "" };
   let environmentOverride = false;
