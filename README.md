@@ -44,7 +44,7 @@ Claude Code / Anthropic Messages client
 - All three paths use Pi's model registry and `Models.stream()` with a normalized transcript. The gateway routes by catalog provider and API metadata.
 - Token counting and server search are separate operations. Counting uses the native read-only endpoint where registered and a marked local estimate otherwise; it never invokes generation. Search uses a registered Pi-backed capability on the same account.
 - `/v1/models` merges the live catalogs for the configured credentials. Pi's bundled metadata can describe a listed model but does not make unavailable models appear.
-- `/login` manages local device authorization, CLI routing, Statusline setup, Online Summary settings, optional macOS service registration, and the gateway-maintained Project Code Memory switch. It does not collect account passwords. Login, credential storage, and the `OPENAI_API_KEY` override priority remain gateway-managed.
+- The local page (`/`, also `/login`) has a **Login** tab for device authorization and API keys, and a **Settings** tab for CLI routing, Statusline setup, Online Summary settings, optional macOS service registration, and the gateway-maintained Project Code Memory switch. It does not collect account passwords. Login, credential storage, and the `OPENAI_API_KEY` override priority remain gateway-managed.
 - The proxy remains CommonJS and loads the official Pi package through dynamic `import()`. `npm ci` installs it without a local patch. The gateway uses Pi's public hooks to preserve Claude-native fields, map available upstream errors, and collect native items for replay and WebSearch; it does not rewrite upstream SSE. Responses requests use Pi's tool schema defaults. If the client explicitly enables thinking without an effort, the gateway asks Pi for `medium`; Pi applies the model's supported level. The gateway rejects completed generation turns whose text or tool calls appear only in a Responses terminal event, rather than synthesizing content missing from Pi's output. For nested context-limit errors intercepted by the OpenAI SDK, it observes the structured code without modifying the SSE bytes, so Claude Code can compact and retry.
 
 Source layout: `lib/` contains provider, login, secure storage, setup, and cache modules; `web/login.html` is the local page; `mac/` and `windows/` contain platform proxies and launchers; `scripts/` contains feature-toggle utilities; and `test/` contains offline tests. The two `proxy.js` files are identical.
@@ -81,7 +81,7 @@ node --use-system-ca mac/proxy.js
 The launcher runs the proxy in the foreground. Keep the terminal open and press `Ctrl+C` to stop it. Then open:
 
 ```text
-http://127.0.0.1:8082/login
+http://127.0.0.1:8082/
 ```
 
 ### Windows
@@ -100,7 +100,7 @@ The batch launcher uses `start /min node` to start a separate process. To view l
 node --use-system-ca windows\proxy.js
 ```
 
-Open `http://127.0.0.1:8082/login`. The launchers do not install services or modify CLI settings; configuration is performed explicitly through the page button.
+Open `http://127.0.0.1:8082/`. The launchers do not install services or modify CLI settings; configuration is performed explicitly through the page button.
 
 The proxy listens only on `127.0.0.1:8082`. There is no environment variable for changing the port or enabling a remote listener. Do not start both platform proxies at once.
 
@@ -110,7 +110,7 @@ After listening succeeds on **macOS + zsh or Windows PowerShell**, the proxy aut
 
 ### ChatGPT / Codex device authorization
 
-1. Click **Login ChatGPT** on `/login`.
+1. Click **Login ChatGPT** on the **Login** tab.
 2. Copy the device code and open the official OpenAI authorization link shown on the page.
 3. Complete authorization at `https://auth.openai.com/codex/device`. Enter your account password only on the official website.
 4. Return to the local page and wait for polling to report completion. Start again if the code expires or authorization fails.
@@ -138,7 +138,7 @@ Do not put real keys in the repository, screenshots, or shared command history. 
 
 ### NVIDIA Build API key
 
-On `/login`, use **NVIDIA Build → Add API key**. The proxy validates the key with NVIDIA, stores it locally (not in Claude settings), and refreshes its model catalog without a restart. Only one key is kept: saving a new key replaces the saved one, and **Remove saved key** deletes it. The page shows the saved key by its last four characters. `NVIDIA_API_KEY` takes precedence over the saved key and disables editing from the page.
+On the **Login** tab, use **NVIDIA Build → Add API key**. The proxy validates the key with NVIDIA, stores it locally (not in Claude settings), and refreshes its model catalog without a restart. Only one key is kept: saving a new key replaces the saved one, and **Remove saved key** deletes it. The page shows the saved key by its last four characters. `NVIDIA_API_KEY` takes precedence over the saved key and disables editing from the page.
 
 All NVIDIA inference requests and model discovery use the saved key. NVIDIA inference requests share one paced send schedule (default `NVIDIA_GLOBAL_RPM=100`, `NVIDIA_GLOBAL_BURST=1`). Set the RPM no higher than your provider quota; `0` disables local pacing. An upstream error terminates only that request and returns the error unchanged (e.g. HTTP 429 for JSON, `rate_limit_error` on an open SSE stream); no retry, model switch or cooldown is triggered, and the saved key is never changed by upstream responses.
 
@@ -171,7 +171,7 @@ Importing a module does not create credential directories or migrate files. `CLA
 ## Configuring Claude CLI
 
 1. Keep the proxy running and configure at least one upstream authentication method first.
-2. On `/login`, wait until **Configure Claude CLI** is enabled, then click it.
+2. On the **Settings** tab, wait until **Configure Claude CLI** is enabled, then click it.
 3. The proxy validates the CLI installation, local credentials, settings structure, and authentication conflicts, then saves the routing settings without fetching or selecting a model.
 4. **Keep the proxy running, open a new terminal**, and run `claude`. Use `/model` in an interactive session to switch models. With GPT credentials available, the button also installs or repairs the [capacity entry point](#automatic-gpt-capacity-on-session-start) on macOS + zsh and Windows PowerShell, respecting an explicit opt-out. This covers first-time setup when the proxy started before login; restarting the proxy is not required. If launcher setup is skipped or fails, the result includes a notice: routing is saved, but GPT may still use Claude Code's default context window.
 
@@ -279,7 +279,7 @@ After disabling, open a new terminal (or `unfunction claude` in the current one)
 
 ## Configuring Statusline
 
-**Enable Statusline** on `/login` uses [Claude HUD](https://github.com/jarrodwatts/claude-hud) on macOS, Windows, and Linux. It is independent of provider login and CLI routing. The toggle calls `POST /api/auth/statusline/configure` with `{ "enabled": true }` or `{ "enabled": false }`.
+**Enable Statusline** on the **Settings** tab uses [Claude HUD](https://github.com/jarrodwatts/claude-hud) on macOS, Windows, and Linux. It is independent of provider login and CLI routing. The toggle calls `POST /api/auth/statusline/configure` with `{ "enabled": true }` or `{ "enabled": false }`.
 
 Turning it on installs and enables the plugin through the official Claude CLI (user scope; network access is needed if the plugin is missing), then runs Claude HUD's `install --replace` to set the launcher and back up the previous `settings.json`. The installer supplies the [compact layout](claude-hud/README.md) if no HUD configuration exists. All platforms invoke the same `.mjs` launcher with `node "<path>/statusline.mjs"`. Paths with spaces are quoted. A compatible `node` must be on the PATH of the shell Claude Code uses to render the statusline.
 
@@ -287,7 +287,7 @@ Turning it off uninstalls Claude HUD and removes only a matching HUD `statusLine
 
 ## Registering a macOS service
 
-On macOS, `/login` shows an independent **Register macOS Service** button. It requires a normal current-user GUI login session, safe writable directories, and available Node/repository paths. It creates a **LaunchAgent**, never a system LaunchDaemon and never using `sudo`. Windows and other platforms report this feature as unsupported; the card follows the backend platform, not the browser's platform.
+On macOS, the **Settings** tab shows an independent **Register macOS Service** button. It requires a normal current-user GUI login session, safe writable directories, and available Node/repository paths. It creates a **LaunchAgent**, never a system LaunchDaemon and never using `sudo`. Windows and other platforms report this feature as unsupported; the card follows the backend platform, not the browser's platform.
 
 ```text
 Label: com.shanshazhe.claude-proxy
@@ -308,7 +308,7 @@ The service depends on absolute Node and repository paths. Moving either require
 
 ## Gateway-maintained Project Code Memory
 
-The **Gateway-maintained Project Code Memory** switch on `/login` is independent of proxy login, CLI routing, Statusline, and macOS service registration. The main model only **queries** records; the gateway refreshes, adds, and deletes them in the background with a cheaper model. It requires **Claude CLI** and **CPython 3.9+** with its standard library. Windows Python and `py -3` are supported using fixed, shell-free `-I -B` probes and a sanitized environment; automatic interpreter installation is disabled. Missing dependencies must be installed manually.
+The **Gateway-maintained Project Code Memory** switch on the **Settings** tab is independent of proxy login, CLI routing, Statusline, and macOS service registration. The main model only **queries** records; the gateway refreshes, adds, and deletes them in the background with a cheaper model. It requires **Claude CLI** and **CPython 3.9+** with its standard library. Windows Python and `py -3` are supported using fixed, shell-free `-I -B` probes and a sanitized environment; automatic interpreter installation is disabled. Missing dependencies must be installed manually.
 
 **First startup and explicit choice.** When `projectMemory` has never been set, startup attempts to install the query-only skill and enable maintenance. An unchanged known older deployment is backed up and upgraded automatically, but only when its complete file/directory set and every SHA-256 match a `previousDeployments` entry in the manifest. This includes the historical install-button layout and whole-bundle copies from this project's `f3fab02` through the version before `530542c`, as well as the recorded source layouts. When the switch is already on, startup also backs up and upgrades an installed skill that exactly matches a `previousDeployments` entry, logging `Project Code Memory upgraded automatically`; a current, missing, or unknown skill is left alone. Modified, unknown, symlinked, or extra-content skills are never moved automatically. Missing dependencies or unknown conflicts leave it off without writing files. An explicit `false` stays off on future startups; malformed or unsafe feature configuration also prevents automatic enablement. Status and page loads do not install anything. Manual changes use the local, nonce-protected `POST /api/auth/project-memory/configure` with exactly `{"enabled":true}` or `{"enabled":false}`; successful responses include a boolean `replaced`. The choice lives in `~/.claude/gateway-features.json`, independently of `CLAUDE_CONFIG_DIR`.
 
@@ -325,7 +325,7 @@ The **Gateway-maintained Project Code Memory** switch on `/login` is independent
 
 The actual CLI root defaults to `~/.claude` (`%USERPROFILE%\.claude` on Windows) and follows `CLAUDE_CONFIG_DIR`. Operations are serialized in the proxy process. Installation writes all files to a private `.project-code-memory-stage-*` directory under `<actual CLI config directory>/claude-proxy/`, then publishes by directory rename. It sets `projectMemory: true` only after installation succeeds. An identical, exact five-file deployment is a read-only installation no-op. The upstream Python implementation is unchanged; the toolkit's `scripts/query.py` wraps its `query` command so a query keeps stale records for the gateway instead of deleting them; `references/record-format.md` remains in the bundle as maintenance-prompt reference, not an installed file.
 
-**Explicit enable and backup replacement.** With dependencies ready, a conflicting skill remains selectable on `/login`. Turning it on explicitly first writes the complete new stage, then renames the entire old skill to `<actual CLI config directory>/claude-proxy/skill-backups/project-code-memory-<timestamp>-<random>/` before publishing the query-only skill. Extra files and `.git/` are preserved; a symlink is moved as a link without touching its destination. The old skill is outside `skills/`, so Claude no longer loads it. Automatic upgrades use the same backup path but only for exact known older deployments. Unsafe symlink/non-directory backup parents are rejected. Target identity and contents are rechecked after dependency probing and staging, and automatic upgrades are checked again around the backup move; newly appearing targets are not intentionally replaced. On publication failure, restoration is attempted only if the original location is still absent; otherwise the old skill is retained in the backup for manual recovery. The page reports replacement using the relative backup location, never a private absolute backup path. Startup logs include `previous_skill_backed_up` without a backup path.
+**Explicit enable and backup replacement.** With dependencies ready, a conflicting skill remains selectable on the **Settings** tab. Turning it on explicitly first writes the complete new stage, then renames the entire old skill to `<actual CLI config directory>/claude-proxy/skill-backups/project-code-memory-<timestamp>-<random>/` before publishing the query-only skill. Extra files and `.git/` are preserved; a symlink is moved as a link without touching its destination. The old skill is outside `skills/`, so Claude no longer loads it. Automatic upgrades use the same backup path but only for exact known older deployments. Unsafe symlink/non-directory backup parents are rejected. Target identity and contents are rechecked after dependency probing and staging, and automatic upgrades are checked again around the backup move; newly appearing targets are not intentionally replaced. On publication failure, restoration is attempted only if the original location is still absent; otherwise the old skill is retained in the backup for manual recovery. The page reports replacement using the relative backup location, never a private absolute backup path. Startup logs include `previous_skill_backed_up` without a backup path.
 
 **Disable and conflict protection.** Disabling writes `false` first, immediately stopping new injection, then removes only the exact current deployed file set: every hash must match, with no extra files, directories, or symlinks. Removal first renames and rechecks the directory; changes detected then are restored rather than deleted (or kept privately if the original location is occupied). Different, modified, partial, or extra-content skills remain in place with a fixed warning. Direct `install()` calls never replace conflicts; replacement is reserved for explicit enablement or a verified automatic upgrade. Backups and project `projectCodeMemory/` caches are always kept, including after disabling; inspect them before manually restoring an old skill, and open a new Claude session afterward. The installer does not edit CLI settings, hooks, CLAUDE.md, or `.gitignore`, download code, or invoke the Python memory CLI.
 
@@ -339,7 +339,7 @@ Success logs use `[project-memory] Project memory updated project=… model=… 
 
 ## Installing Coding Discipline
 
-**Install Coding Discipline** on `/login` is an independent macOS/Windows button. It needs an installed **Claude CLI**, but not Python or proxy login. Missing CLI dependencies must be installed manually. Installation uses the existing loopback, Host, nonce, same-origin JSON, and bounded empty-object guards at `POST /api/auth/coding-discipline/install`.
+**Install Coding Discipline** on the **Settings** tab is an independent macOS/Windows button. It needs an installed **Claude CLI**, but not Python or proxy login. Missing CLI dependencies must be installed manually. Installation uses the existing loopback, Host, nonce, same-origin JSON, and bounded empty-object guards at `POST /api/auth/coding-discipline/install`.
 
 The `coding-discipline/` bundle is adapted from [andrej-karpathy-skills](https://github.com/multica-ai/andrej-karpathy-skills) (formerly `forrestchang/andrej-karpathy-skills`), pinned to commit `2c606141936f1eeef17fa3043a72095b4765b9c2`. Upstream declares MIT in its README and skill frontmatter but has no LICENSE file; the bundle includes MIT license text. See [provenance](coding-discipline/SOURCE.md), [manifest](coding-discipline/manifest.json), and [license](coding-discipline/LICENSE) for adaptations and original/deployed SHA-256 hashes.
 
@@ -351,7 +351,7 @@ Status reports installed when the target `SKILL.md` matches the bundle; the butt
 
 ## Web Access
 
-NVIDIA and Copilot Claude models use built-in `WebSearch` without enabling anything in `/login`. On the first local search, the proxy verifies and imports the bundled [pi-web-access](https://github.com/nicobailon/pi-web-access) search module in process. It does not copy files, register MCP tools, or issue a search at startup. The configured search provider, not NVIDIA or Copilot, receives the query, and each search returns at most 15 de-duplicated results. GPT native search and built-in `WebFetch` are unchanged.
+NVIDIA and Copilot Claude models use built-in `WebSearch` without enabling anything on the local page. On the first local search, the proxy verifies and imports the bundled [pi-web-access](https://github.com/nicobailon/pi-web-access) search module in process. It does not copy files, register MCP tools, or issue a search at startup. The configured search provider, not NVIDIA or Copilot, receives the query, and each search returns at most 15 de-duplicated results. GPT native search and built-in `WebFetch` are unchanged.
 
 - The local search route accepts only non-browser loopback JSON clients and allows up to four concurrent searches. Provider credentials and availability still apply.
 - The proxy reads provider settings only from `<CLI config directory>/pi-web-access/web-search.json`, or uses `auto` if the file is absent. Restart the proxy after changing settings. To disable local search, set `"webSearch": { "enabled": false }` in that file (remove any explicit `tools.webSearch.enabled` override). Disabled requests return HTTP 403 with `本地搜索已关闭` without calling the provider.
@@ -392,7 +392,7 @@ Main endpoints:
 | `GET /v1/models` | Dynamic gateway catalog from both providers; accepts requests with query parameters |
 | `POST /v1/messages` | Anthropic Messages input with JSON or SSE output |
 | `GET /features` | Read-only Online Summary status (`onlineSummary`, `summaryModel`) |
-| `GET /login` | Local account and CLI configuration page |
+| `GET /`, `GET /login` | Local page: **Login** tab (accounts) and **Settings** tab (CLI and feature configuration); `/#settings` opens Settings directly |
 | `GET /api/auth/status` | Nonce-protected credential / CLI / Statusline / Online Summary / service / Project Code Memory status; never returns tokens |
 | `POST /api/auth/chatgpt/start` | Starts ChatGPT device authorization; the page sends `{}` |
 | `POST /api/auth/copilot/start` | Starts Copilot device authorization; the page sends `{}` |
@@ -403,7 +403,7 @@ Main endpoints:
 | `POST /api/auth/project-memory/configure` | Protected independent maintenance switch; accepts only `{"enabled":true}` or `{"enabled":false}` |
 | `POST /api/auth/online-summary/configure` | Protected Online Summary settings; accepts only `enabled` (boolean), `model` (an ID from the list), and/or `threshold` (4096, 8192, 16384, or 32768) |
 
-Use `/login` for login and configuration operations; these endpoints do not support ordinary cross-origin API calls. The Messages endpoint is not a complete implementation of the Anthropic API. Do not assume other Anthropic endpoints are available.
+Use the local page (`/`) for login and configuration operations; these endpoints do not support ordinary cross-origin API calls. The Messages endpoint is not a complete implementation of the Anthropic API. Do not assume other Anthropic endpoints are available.
 
 ## Streaming, tools, images, and reasoning
 
@@ -462,15 +462,15 @@ Copilot's native usage fields, including `cache_read_input_tokens` and `cache_cr
 
 Online Summary keeps large tool outputs from filling your main model's context. When a new tool output (other than `Read`) reaches the threshold (8 KiB by default), the proxy archives the original locally and asks a cheap model to extract what matters: the outcome (exit status, pass/fail totals), every distinct error or warning with its message and `file:line`, and the line numbers of the key lines. Your main model receives the summary plus those key lines **quoted verbatim by the proxy** with their original line numbers, and the archive path. The cheap model only selects lines; it never rewrites the quoted text. Line numbers match `Read`, so the main model can read more with `Read(file_path, offset, limit)` when needed.
 
-**Threshold.** The default is 8 KiB. Choose 4, 8, 16, or 32 KiB on `/login` (saved as `summaryThreshold`). Lower thresholds summarize more outputs and save more tokens, but each summary adds a few seconds. Summary length scales with the output size, and if a summary would not shrink the output below 70% of its original size, the original is kept.
+**Threshold.** The default is 8 KiB. Choose 4, 8, 16, or 32 KiB on the **Settings** tab (saved as `summaryThreshold`). Lower thresholds summarize more outputs and save more tokens, but each summary adds a few seconds. Summary length scales with the output size, and if a summary would not shrink the output below 70% of its original size, the original is kept.
 
 Up to 20 excerpts of up to 40 lines are included, without repeating overlapping lines, within half of the original size (4,000 to 12,000 characters). Excerpts that do not fit are listed by line range and reason so the main model can jump straight to them.
 
-**Summary model.** By default the proxy picks the newest Luna model (for example `gpt-6-luna`, which needs ChatGPT login or `OPENAI_API_KEY`) and falls back to the newest Haiku model (Copilot). The detection is cached until the proxy restarts. You can choose another GPT or Copilot Claude model on `/login`; a chosen model is tried first and falls back to Luna, then Haiku, if it fails. Each summary has a 30-second timeout. Outputs over 1 MiB are sent to the model as their first and last ~512 KiB with the omitted line range noted. If every model fails, the original output is kept.
+**Summary model.** By default the proxy picks the newest Luna model (for example `gpt-6-luna`, which needs ChatGPT login or `OPENAI_API_KEY`) and falls back to the newest Haiku model (Copilot). The detection is cached until the proxy restarts. You can choose another GPT or Copilot Claude model on the **Settings** tab; a chosen model is tried first and falls back to Luna, then Haiku, if it fails. Each summary has a 30-second timeout. Outputs over 1 MiB are sent to the model as their first and last ~512 KiB with the omitted line range noted. If every model fails, the original output is kept.
 
 GPT and Claude summaries and background completions use the same Pi dispatcher as generation, with replay disabled (`remember: false`) and agent initiation (`agent: true`, setting Copilot's `X-Initiator: agent`). This is a single model request per attempt, not a second agent loop; existing model selection, prompts, settings, and fallback controls are unchanged.
 
-**Summary prompt.** The `/login` card displays the current system prompt sent to the summary model. Edit it and click **Save prompt** to persist `summaryPrompt` without restarting the proxy. It must be non-empty and fit within 8 KiB after JSON encoding. Keep the JSON reply contract with `summary` and `highlights`; malformed model replies fail safely to the original output. **Reset to default** removes the override, as does saving text equivalent to the built-in prompt, so later built-in updates still apply. Status refreshes preserve unsaved edits.
+**Summary prompt.** The **Settings** tab card displays the current system prompt sent to the summary model. Edit it and click **Save prompt** to persist `summaryPrompt` without restarting the proxy. It must be non-empty and fit within 8 KiB after JSON encoding. Keep the JSON reply contract with `summary` and `highlights`; malformed model replies fail safely to the original output. **Reset to default** removes the override, as does saving text equivalent to the built-in prompt, so later built-in updates still apply. Status refreshes preserve unsaved edits.
 
 **Not summarized:** `Read` output (edits need exact text), error results, images or mixed content, archive readbacks, outputs below the threshold, history that existed before the first observed request, and requests without a session identity or a native `Read` tool.
 
@@ -478,7 +478,7 @@ GPT and Claude summaries and background completions use the same Pi dispatcher a
 
 ### Turning it on or off and choosing the model
 
-The easiest way is the **Online Summary** card on `/login`: the checkbox turns the feature on or off; the model, threshold, and prompt controls are disabled while it is off. The model defaults to the detected cheap model and the threshold to 8 KiB. Archive retention defaults to 30 days and remains editable while summaries are off. Select changes are saved immediately; prompt changes use **Save prompt**. Summary changes apply to new tool outputs without restarting; retention changes take effect at the next cleanup. Settings live under the actual HOME:
+The easiest way is the **Online Summary** card on the **Settings** tab: the checkbox turns the feature on or off; the model, threshold, and prompt controls are disabled while it is off. The model defaults to the detected cheap model and the threshold to 8 KiB. Archive retention defaults to 30 days and remains editable while summaries are off. Select changes are saved immediately; prompt changes use **Save prompt**. Summary changes apply to new tool outputs without restarting; retention changes take effect at the next cleanup. Settings live under the actual HOME:
 
 ```text
 ~/.claude/gateway-features.json
@@ -510,7 +510,7 @@ Archives always live at:
 
 The limits are 8 MiB per result, 128 MiB of archives per session, and 4 MiB / 20,000 entries for state. Archives and state use private files. An interrupted write freezes new summaries for that session. Unreadable existing state returns 503 rather than rewriting untrusted history.
 
-**Archives contain the original tool output and may include sensitive code or data.** Do not share the archive directory. At proxy startup and hourly afterward, archives unused for more than **30 days** are deleted, even while Online Summary is off. Choose **7 / 14 / 30 / 60 / 90 days** or **Never** on `/login` (`archiveRetentionDays: 0` means never). Non-read-only requests refresh session usage time. Cleanup recognizes only this module's hashed session directories and archive filenames, removes the ledger before originals, never follows symlinks, and preserves a whole session if it contains unexpected files. Foreign-owned directories and archive roots writable by other users are skipped. Damaged/unsafe configuration or an invalid retention value disables deletion. Resuming a cleaned session sends its earlier tool outputs in full again, costing more tokens and invalidating that cached prefix once. `CLAUDE_CONFIG_DIR` does not relocate the settings or archive paths.
+**Archives contain the original tool output and may include sensitive code or data.** Do not share the archive directory. At proxy startup and hourly afterward, archives unused for more than **30 days** are deleted, even while Online Summary is off. Choose **7 / 14 / 30 / 60 / 90 days** or **Never** on the **Settings** tab (`archiveRetentionDays: 0` means never). Non-read-only requests refresh session usage time. Cleanup recognizes only this module's hashed session directories and archive filenames, removes the ledger before originals, never follows symlinks, and preserves a whole session if it contains unexpected files. Foreign-owned directories and archive roots writable by other users are skipped. Damaged/unsafe configuration or an invalid retention value disables deletion. Resuming a cleaned session sends its earlier tool outputs in full again, costing more tokens and invalidating that cached prefix once. `CLAUDE_CONFIG_DIR` does not relocate the settings or archive paths.
 
 Logs include `Online summary configuration` (toggle or chosen model changed; `summary_model` is the model ID or `auto`, plus `summary_threshold`), `Gateway online summary` (replaced results, avoided bytes, new summaries, archive readbacks, and the models that generated all summaries carried in this request, including reused pinned summaries, as `summary_models`), `Tool output summarized` (model, input bytes, duration), `Summary model failed` (model, status, duration), and `Online summary archive cleanup` (removed session count). Configuration events also report default/custom prompt selection and archive retention days, never the prompt text. They never contain tool output, raw session IDs, or credentials.
 
@@ -557,7 +557,7 @@ A custom `OPENAI_BASE_URL` receives the API key, model requests, and conversatio
 | `node: bad option: --use-system-ca` | Upgrade to Node.js 22.19.0+ or a newer supported LTS release, and check which `node` is on PATH |
 | Pi dependency cannot be imported / `ERR_MODULE_NOT_FOUND` | Run `npm ci` from the project root, confirm Node.js is at least 22.19.0, and restart the proxy |
 | TLS certificate errors / `UNABLE_TO_GET_ISSUER_CERT_LOCALLY` / `SELF_SIGNED_CERT_IN_CHAIN` | Use the launcher or include `--use-system-ca` when starting Node. Ensure the required CA is trusted by the system, or set `NODE_EXTRA_CA_CERTS` to a trusted PEM bundle; do not disable TLS verification |
-| Login page does not open | Use `127.0.0.1:8082/login`; the proxy binds only IPv4 loopback, and localhost / IPv6 resolution may differ by environment |
+| Login page does not open | Use `127.0.0.1:8082/`; the proxy binds only IPv4 loopback, and localhost / IPv6 resolution may differ by environment |
 | Login status returns 403 | Reload the local page to refresh its nonce; do not use another Host, a proxy, a cross-origin page, or a POST without Origin |
 | Device code expires / login fails | Complete authorization on the official website, check account permissions and network / device-authorization availability, then start again |
 | OpenAI 401 / refresh failure | Check environment overrides, storage permissions, and token validity; log in again through the page, and do not paste tokens into logs |
@@ -575,7 +575,7 @@ A custom `OPENAI_BASE_URL` receives the API key, model requests, and conversatio
 | Streaming fails midway / empty content | Inspect status and SSE errors; check the network, upstream terminal events, model permissions, and timeouts |
 | Cache hit is 0 | Caching is controlled upstream; check key / session identity, system / tools stability, and switches. Replay hits are not the same as billable prompt-cache hits |
 | Online Summary state is unreadable | Check archive integrity and permissions, restore trusted state, or start a new session. Do not delete the ledger during an active session |
-| Online Summary does not summarize | Check `Summary model failed` in the proxy's stderr log, the selected model on `/login`, and ChatGPT / Copilot login. `recalled_results` in `Gateway online summary` shows how often the main model re-read archives |
+| Online Summary does not summarize | Check `Summary model failed` in the proxy's stderr log, the selected model on the **Settings** tab, and ChatGPT / Copilot login. `recalled_results` in `Gateway online summary` shows how often the main model re-read archives |
 
 ## Offline tests
 

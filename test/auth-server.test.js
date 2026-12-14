@@ -168,6 +168,15 @@ test("localhost IPv4 and IPv6 page access works with explicit loopback Hosts", a
     assert.equal((await request(port, "/login", { hostname })).status, 200);
   }
 });
+test("root path serves the same local page with Login and Settings tabs", async (t) => {
+  const { port } = await fixture(t);
+  const page = await request(port, "/");
+  assert.equal(page.status, 200);
+  assert.match(page.text, /id="tab-login"/);
+  assert.match(page.text, /id="tab-settings"/);
+  const rejected = await request(port, "/", { headers: { Host: "evil.example" } });
+  assert.equal(rejected.status, 403);
+});
 test("device start and flow polling use snapshots without invalidating catalogs before success", async (t) => {
   const flows = new Map();
   const started = [];

@@ -44,6 +44,10 @@
     textarea { width: 100%; min-height: 130px; resize: vertical; border: 1px solid #aab5c6; border-radius: 8px; padding: 12px; background: Canvas; color: CanvasText; font: 14px/1.5 ui-monospace, SFMono-Regular, Consolas, monospace; }
     .hint, .footnote { color: #526176; font-size: .92rem; }
     .summary { border-radius: 8px; background: #eef3fb; padding: 12px; overflow-wrap: anywhere; }
+    .tabs { display: flex; gap: 6px; border-bottom: 1px solid #dce2ec; margin-bottom: 4px; }
+    .tabs .tab { background: transparent; color: inherit; border-radius: 8px 8px 0 0; border-bottom: 3px solid transparent; }
+    .tabs .tab[aria-selected="true"] { border-bottom-color: #2457c5; color: #2457c5; }
+    [role="tabpanel"][hidden] { display: none; }
     @media (prefers-color-scheme: dark) {
       :root { background: #111722; color: #e7edf7; }
       .intro, .status, .hint, .footnote { color: #b2bfd2; }
@@ -67,6 +71,12 @@
       <p class="intro">Manage accounts on this computer. ChatGPT and Copilot use official device authorization: enter your password only on the official website. Access tokens are never displayed, and credentials are stored locally.</p>
     </header>
 
+    <nav class="tabs" role="tablist" aria-label="Page sections">
+      <button id="tab-login" class="tab" type="button" role="tab" aria-controls="panel-login" aria-selected="true">Login</button>
+      <button id="tab-settings" class="tab" type="button" role="tab" aria-controls="panel-settings" aria-selected="false" tabindex="-1">Settings</button>
+    </nav>
+
+    <div id="panel-login" role="tabpanel" aria-labelledby="tab-login">
     <section class="card" aria-labelledby="chatgpt-heading">
       <h2 id="chatgpt-heading">ChatGPT</h2>
       <p id="chatgpt-status" class="status" role="status" aria-live="polite">Loading login status…</p>
@@ -113,6 +123,9 @@
       </div>
       <p id="nvidia-result" class="status" role="status" aria-live="polite"></p>
     </section>
+    </div>
+
+    <div id="panel-settings" role="tabpanel" aria-labelledby="tab-settings" hidden>
 
     <section class="card" aria-labelledby="cli-heading">
       <h2 id="cli-heading">Configure Claude CLI</h2>
@@ -171,12 +184,33 @@
       </div>
       <p id="online-summary-status" class="status" role="status" aria-live="polite">Loading Online Summary settings…</p>
     </section>
+    </div>
 
     <p id="storage-path" class="summary" aria-live="polite">Credential directory: loading…</p>
     <p class="footnote">Local access only. Do not share device codes or API keys.</p>
   </main>
   <script nonce="__AUTH_NONCE__">
     "use strict";
+
+    const tabs = ["login", "settings"].map((name) => ({ name, tab: document.getElementById("tab-" + name), panel: document.getElementById("panel-" + name) }));
+    function selectTab(selected, focus) {
+      for (const { name, tab, panel } of tabs) {
+        const on = name === selected;
+        tab.setAttribute("aria-selected", String(on));
+        tab.tabIndex = on ? 0 : -1;
+        panel.hidden = !on;
+      }
+      if (focus) document.getElementById("tab-" + selected).focus();
+      window.history.replaceState(null, "", "#" + selected);
+    }
+    for (const [i, { name, tab }] of tabs.entries()) {
+      tab.addEventListener("click", () => selectTab(name));
+      tab.addEventListener("keydown", (event) => {
+        const step = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
+        if (step) { event.preventDefault(); selectTab(tabs[(i + step + tabs.length) % tabs.length].name, true); }
+      });
+    }
+    if (window.location.hash === "#settings") selectTab("settings");
 
     let nonce = document.querySelector('meta[name="auth-nonce"]').content;
     const apiHeaders = { "X-Auth-Nonce": nonce, "Accept": "application/json" };

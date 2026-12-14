@@ -23,7 +23,7 @@ function pageHarness(_unused, { status, configure, requestImpl, fastWait = false
     querySelector: () => ({ content: "test-page-nonce" }),
     addEventListener(name, handler) { this.listeners[name] = handler; }
   };
-  const window = { location: { href: "http://localhost:8082/login", origin: "http://localhost:8082" },
+  const window = { location: { href: "http://localhost:8082/login", origin: "http://localhost:8082" }, history: { replaceState() {} },
     setTimeout, clearTimeout, listeners: {}, addEventListener(name, handler) { this.listeners[name] = handler; }
   };
   const requests = [];
@@ -47,6 +47,17 @@ function pageHarness(_unused, { status, configure, requestImpl, fastWait = false
     authorizationComplete: () => vm.runInNewContext('startLogin("chatgpt")', context),
   };
 }
+
+test("Login and Settings tabs toggle their panels", () => {
+  const page = pageHarness(null);
+  page.element("tab-settings").listeners.click();
+  assert.equal(page.element("panel-settings").hidden, false);
+  assert.equal(page.element("panel-login").hidden, true);
+  assert.equal(page.element("tab-settings").attributes["aria-selected"], "true");
+  page.element("tab-login").listeners.click();
+  assert.equal(page.element("panel-login").hidden, false);
+  assert.equal(page.element("panel-settings").hidden, true);
+});
 
 test("NVIDIA card keeps one key: saving replaces it and remove clears it", async () => {
   let saved = { configured: false, environmentOverride: false, suffix: "" };
