@@ -356,6 +356,8 @@ State/log root: <actual CLI config directory>/claude-proxy/macos-service/
 Logs: stdout.log, stderr.log
 ```
 
+launchd always appends to these logs. When the proxy starts as the service, it empties a log that has grown past **4 MiB** and keeps appending to smaller ones, logging `Service log over 4 MiB cleared at startup` when it does. Only these two service logs are ever touched: a manual start that redirects output elsewhere is left alone.
+
 Registration is explicit through a protected `{}` `POST /api/auth/macos/service/configure`. Importing modules, starting the proxy, opening the page, or querying status never registers a service or writes service files; status may run bounded, read-only service checks. A matching running job is a no-op. A matching stopped plist is reused byte-for-byte. Conflicting installations, disabled jobs, unsafe files, or incompatible settings require manual repair and are never overwritten. This identity is separate from the source toolkit's service.
 
 **Immediate handoff can interrupt active requests and login flows.** The detached helper must be ready before HTTP 202, and activation waits until the response finishes; a client disconnect during preparation cancels handoff without stopping the original proxy. The original proxy drains for at most 10 seconds. The helper checks the old PID/birth identity and port release before bootstrap, then verifies launchd ownership, the listening socket, the page nonce, the operation ID, and installation identity. `/health` alone is not proof of successful registration.

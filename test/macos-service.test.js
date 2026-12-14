@@ -377,3 +377,53 @@ test("private symlinks, loose permissions and hardlinked log files are refused",
     assert.equal(h.forkCount(), 0);
   }
 });
+
+test("service logs are emptied at startup only when larger than the limit and only if they are this tool's own logs", (t) => {
+  const { truncateLargeServiceLogs, SERVICE_LOG_MAX_BYTES } = require("../lib/service-logs");
+  assert.equal(SERVICE_LOG_MAX_BYTES, 4 * 1024 * 1024);
+  const configRoot = fs.mkdtempSync(path.join(os.tmpdir(), "service-logs-"));
+  t.after(() => fs.rmSync(configRoot, { recursive: true, force: true }));
+  const root = path.join(configRoot, "claude-proxy", "macos-service");
+  fs.mkdirSync(root, { recursive: true });
+  const stdout = path.join(root, "stdout.log");
+  const stderr = path.join(root, "stderr.log");
+  fs.writeFileSync(stdout, "x".repeat(200));
+  fs.writeFileSync(stderr, "y".repeat(50));
+  // Open the way launchd does: append mode on the service log paths.
+  const fds = { "stdout.log": fs.openSync(stdout, "a"), "stderr.log": fs.openSync(stderr, "a") };
+  t.after(() => { for (const fd of Object.values(fds)) fs.closeSync(fd); });
+
+  assert.deepEqual(truncateLargeServiceLogs({ configRoot, fds, maxBytes: 100 }), ["stdout.log"]);
+  assert.equal(fs.statSync(stdout).size, 0, "over the limit: emptied");
+  assert.equal(fs.statSync(stderr).size, 50, "under the limit: kept for appending");
+  fs.writeSync(fds["stdout.log"], "after restart\n");
+  assert.equal(fs.readFileSync(stdout, "utf8"), "after restart\n", "appending continues from the start of the emptied file");
+
+  // A redirect to some other file (manual start) is never touched, even when it is large.
+  const other = path.join(configRoot, "manual.log");
+  fs.writeFileSync(other, "z".repeat(500));
+  const otherFd = fs.openSync(other, "a");
+  t.after(() => fs.closeSync(otherFd));
+  assert.deepEqual(truncateLargeServiceLogs({ configRoot, fds: { "stdout.log": otherFd }, maxBytes: 100 }), []);
+  assert.equal(fs.statSync(other).size, 500);
+
+  // A symlinked service log path is not followed.
+  fs.rmSync(stderr);
+  fs.symlinkSync(other, stderr);
+  assert.deepEqual(truncateLargeServiceLogs({ configRoot, fds: { "stderr.log": otherFd }, maxBytes: 100 }), []);
+  assert.equal(fs.statSync(other).size, 500);
+});
+
+test("a large service log owned by another user is left alone", (t) => {
+  const { truncateLargeServiceLogs } = require("../lib/service-logs");
+  const configRoot = fs.mkdtempSync(path.join(os.tmpdir(), "service-logs-uid-"));
+  t.after(() => fs.rmSync(configRoot, { recursive: true, force: true }));
+  const root = path.join(configRoot, "claude-proxy", "macos-service");
+  fs.mkdirSync(root, { recursive: true });
+  const stdout = path.join(root, "stdout.log");
+  fs.writeFileSync(stdout, "x".repeat(200));
+  const fd = fs.openSync(stdout, "a");
+  t.after(() => fs.closeSync(fd));
+  assert.deepEqual(truncateLargeServiceLogs({ configRoot, fds: { "stdout.log": fd }, maxBytes: 100, uid: fs.statSync(stdout).uid + 1 }), []);
+  assert.equal(fs.statSync(stdout).size, 200);
+});

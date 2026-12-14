@@ -16,6 +16,7 @@ const { defaultStore: credentialStore } = require("../lib/credential-store");
 const { createAuthRouter } = require("../lib/auth-server");
 const { createClaudeSetup, getClaudeConfigRoot } = require("../lib/claude-setup");
 const { createMacosService } = require("../lib/macos-service");
+const { truncateLargeServiceLogs } = require("../lib/service-logs");
 const { createProjectMemoryInstaller } = require("../lib/project-memory-install");
 const { createClaudeLauncherInstaller } = require("../lib/claude-launcher-install");
 const { createCodingDisciplineInstaller } = require("../lib/coding-discipline-install");
@@ -25,6 +26,11 @@ const { createProjectMemoryMaintainer } = require("../lib/project-memory-maintai
 const { createCacheStats } = require("../lib/cache-stats");
 
 const PORT = 8082;
+// As a macOS service, start with a fresh log once it has passed 4 MiB; otherwise launchd keeps appending.
+if (process.platform === "darwin") {
+  const cleared = truncateLargeServiceLogs({ configRoot: getClaudeConfigRoot() });
+  if (cleared.length) console.log(`[${new Date().toISOString()}] [macos-service] Service log over 4 MiB cleared at startup: ${cleared.join(", ")}`);
+}
 const getAvailableModels = createModelDiscovery({
   onWarning: (provider, message) => console.warn(`Model catalog fallback (${provider}): ${message}`)
 });
