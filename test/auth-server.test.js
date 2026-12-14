@@ -729,3 +729,31 @@ test("Online Summary retention is allowlisted in status and saved as archiveRete
   assert.equal(JSON.parse(invalid.text).error, "Choose a retention period from the list.");
   assert.deepEqual(patches, [{ archiveRetentionDays: 0 }, { archiveRetentionDays: 5 }]);
 });
+
+test("logout removes only the stored ChatGPT or Copilot credentials and refreshes the catalog", async (t) => {
+  const changes = [];
+  const { api, store } = await fixture(t, { env: {}, onCredentialsChanged: (provider) => changes.push(provider) });
+  const oauth = { type: "oauth", access: "fixture-access", refresh: "fixture-refresh", expires: Date.now() + 60000 };
+  store.saveLogin("openai-codex", oauth);
+  store.saveLogin("openai", { type: "api_key", key: "fixture-openai-key" });
+  store.saveLogin("github-copilot", oauth);
+  store.updateProvider("deepseek", { type: "api_key", key: "fixture-deepseek-key" });
+  const post = (route, headers) => api(route, { method: "POST", body: "{}", headers });
+  assert.equal((await post("/api/auth/chatgpt/logout", { Origin: "https://evil.example" })).status, 403);
+  assert.equal((await post("/api/auth/chatgpt/logout", { "X-Auth-Nonce": "wrong" })).status, 403);
+  assert.equal(JSON.parse((await api("/api/auth/status")).text).chatgpt.configured, true);
+
+  assert.deepEqual(JSON.parse((await post("/api/auth/chatgpt/logout")).text), { success: true, changed: true });
+  const afterChatgpt = store.readAuth();
+  assert.equal(afterChatgpt["openai-codex"], undefined);
+  assert.equal(afterChatgpt.openai, undefined);
+  assert.ok(afterChatgpt["github-copilot"], "Copilot is untouched");
+  assert.ok(afterChatgpt.deepseek, "API-key providers are untouched");
+  assert.equal(JSON.parse((await api("/api/auth/status")).text).chatgpt.configured, false);
+  assert.equal(JSON.parse((await post("/api/auth/chatgpt/logout")).text).changed, false);
+
+  assert.equal(JSON.parse((await post("/api/auth/copilot/logout")).text).changed, true);
+  assert.equal(store.readAuth()["github-copilot"], undefined);
+  assert.equal(JSON.parse((await api("/api/auth/status")).text).copilot.configured, false);
+  assert.deepEqual(changes, ["openai-codex", "github-copilot"]);
+});

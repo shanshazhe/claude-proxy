@@ -125,6 +125,8 @@ Device login stores an `openai-codex` credential. Expired credentials are refres
 
 The proxy exchanges the GitHub login token for a short-lived Copilot API token. Copilot Claude models remain subject to account and organization policies, and the catalog may be empty.
 
+**Logout.** Once ChatGPT or Copilot is configured, a **Logout** button appears next to its Login button. ChatGPT logout deletes the saved device login (`openai-codex`) and any saved OpenAI key (`openai`); Copilot logout deletes `github-copilot`. The model catalog refreshes without a restart. `OPENAI_API_KEY` in the proxy environment is not affected, and the official accounts stay signed in on their websites.
+
 ### OpenAI API key environment override
 
 Set `OPENAI_API_KEY` in the process environment before starting the proxy. It takes precedence over stored ChatGPT credentials, is not saved through the web page, and is not written to Claude settings.
@@ -138,7 +140,7 @@ Do not put real keys in the repository, screenshots, or shared command history. 
 
 ### NVIDIA Build API key
 
-On the **Login** tab, use **NVIDIA Build → Add API key**. The proxy validates the key with NVIDIA, stores it locally (not in Claude settings), and refreshes its model catalog without a restart. Only one key is kept: saving a new key replaces the saved one, and **Remove saved key** deletes it. The page shows the saved key by its last four characters. `NVIDIA_API_KEY` takes precedence over the saved key and disables editing from the page.
+On the **Login** tab, use **NVIDIA Build → Add API key**. The proxy validates the key with NVIDIA, stores it locally (not in Claude settings), and refreshes its model catalog without a restart. Only one key is kept: saving a new key replaces the saved one, and **Clear** (next to **Add API key**, shown once a key is saved) deletes it. The page shows the saved key by its last four characters. `NVIDIA_API_KEY` takes precedence over the saved key and disables editing from the page.
 
 All NVIDIA inference requests and model discovery use the saved key. NVIDIA inference requests share one paced send schedule (default `NVIDIA_GLOBAL_RPM=100`, `NVIDIA_GLOBAL_BURST=1`). Set the RPM no higher than your provider quota; `0` disables local pacing. An upstream error terminates only that request and returns the error unchanged (e.g. HTTP 429 for JSON, `rate_limit_error` on an open SSE stream); no retry, model switch or cooldown is triggered, and the saved key is never changed by upstream responses.
 
@@ -155,7 +157,7 @@ Z.ai has two Coding Plan endpoints, taken from Pi's bundled providers. Their key
 | **Z.ai (global)** | `zai` | `https://api.z.ai/api/coding/paas/v4` | `ZAI_API_KEY` |
 | **Z.ai Coding CN** | `zai-coding-cn` | `https://open.bigmodel.cn/api/coding/paas/v4` | `ZAI_CODING_CN_API_KEY` |
 
-Paste the key and click **Save API key**. Each endpoint keeps one key: saving replaces it, and **Remove saved key** deletes it. The page checks only the key format; the first model request verifies the key with Z.ai. The page shows only the last four characters. When an environment override is set, that card becomes read-only.
+Paste the key and click **Save API key**. Each endpoint keeps one key: saving replaces it, and **Clear** (next to **Save API key**, shown once a key is saved) deletes it. The page checks only the key format; the first model request verifies the key with Z.ai. The page shows only the last four characters. When an environment override is set, that card becomes read-only.
 
 Once a key exists, the gateway adds that endpoint's models from Pi's bundled catalog to `/v1/models`; there is no upstream model list call. Both endpoints share model names, so IDs carry the provider, for example `anthropic/zai/glm-5.3` and `anthropic/zai-coding-cn/glm-5.3`; the vendor name (`glm-5.3`) is what is sent upstream.
 
@@ -441,6 +443,7 @@ Main endpoints:
 | `POST /api/auth/provider-key/configure` | Nonce-protected API key update for Z.ai, DeepSeek, Kimi and Moonshot: `{ "provider": "zai", "zai-coding-cn", "deepseek", "kimi-coding", "moonshotai" or "moonshotai-cn", "apiKey": "..." }` or `{ "provider": ..., "remove": true }` |
 | `POST /api/auth/chatgpt/start` | Starts ChatGPT device authorization; the page sends `{}` |
 | `POST /api/auth/copilot/start` | Starts Copilot device authorization; the page sends `{}` |
+| `POST /api/auth/chatgpt/logout`, `POST /api/auth/copilot/logout` | Deletes the saved ChatGPT (`openai-codex` and `openai`) or Copilot credentials; the page sends `{}` |
 | `GET /api/auth/flow/<id>` | Device-flow status snapshot |
 | `POST /api/auth/claude/configure` | Protected CLI configuration with an empty JSON object |
 | `POST /api/auth/statusline/configure` | Protected Claude HUD toggle with `{ "enabled": true/false }` |

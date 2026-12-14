@@ -710,3 +710,24 @@ test("Coding Discipline stays clickable when already installed so it can reinsta
   assert.equal(page.element("coding-discipline-install").disabled, false);
   assert.match(page.element("coding-discipline-status").textContent, /is installed/);
 });
+
+test("Logout appears only for a configured ChatGPT or Copilot login and clears it", async () => {
+  const state = { chatgpt: { configured: true, environmentOverride: false }, copilot: { configured: false } };
+  const page = pageHarness(null, { status: () => ({ ...state }),
+    configure: (url) => {
+      assert.ok(url.endsWith("/api/auth/chatgpt/logout"));
+      state.chatgpt = { configured: false, environmentOverride: false };
+      return response({ success: true, changed: true });
+    } });
+  await page.refresh();
+  const chatgptLogout = page.element("chatgpt-logout");
+  assert.equal(chatgptLogout.hidden, false);
+  assert.equal(chatgptLogout.disabled, false);
+  assert.equal(page.element("copilot-logout").hidden, true);
+  await chatgptLogout.listeners.click();
+  const posts = page.requests.filter((call) => call.options.method === "POST");
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].options.body, "{}");
+  assert.equal(chatgptLogout.hidden, true);
+  assert.equal(page.element("chatgpt-status").textContent, "Logged out of ChatGPT. Saved credentials were removed.");
+});

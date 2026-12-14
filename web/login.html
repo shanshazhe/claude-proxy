@@ -87,7 +87,10 @@
       <h2 id="chatgpt-heading">ChatGPT</h2>
       <p id="chatgpt-status" class="status" role="status" aria-live="polite">Loading login status…</p>
       <p class="hint">Authorize your device on the official OpenAI website. Do not enter your password here.</p>
-      <button id="chatgpt-start" type="button">Login ChatGPT</button>
+      <div class="row">
+        <button id="chatgpt-start" type="button">Login ChatGPT</button>
+        <button id="chatgpt-logout" class="secondary" type="button" disabled hidden>Logout</button>
+      </div>
       <div id="chatgpt-flow" class="flow" hidden>
         <p>Complete device authorization on the official OpenAI website:</p>
         <p id="chatgpt-code" class="code"></p>
@@ -103,7 +106,10 @@
       <h2 id="copilot-heading">GitHub Copilot</h2>
       <p id="copilot-status" class="status" role="status" aria-live="polite">Loading login status…</p>
       <p class="hint">Authorize your device on the official GitHub website. Do not enter your password here.</p>
-      <button id="copilot-start" type="button">Login Copilot</button>
+      <div class="row">
+        <button id="copilot-start" type="button">Login Copilot</button>
+        <button id="copilot-logout" class="secondary" type="button" disabled hidden>Logout</button>
+      </div>
       <div id="copilot-flow" class="flow" hidden>
         <p>Complete device authorization on the official GitHub website:</p>
         <p id="copilot-code" class="code"></p>
@@ -122,11 +128,9 @@
       <input id="nvidia-api-key" type="password" autocomplete="off" spellcheck="false" disabled>
       <div class="row">
         <button id="nvidia-save" type="button" disabled>Add API key</button>
+        <button id="nvidia-remove" type="button" class="secondary" disabled hidden>Clear</button>
       </div>
-      <p class="hint">Saving a new key replaces the saved one; only one NVIDIA key is kept. Click Remove saved key to delete it.</p>
-      <div class="row">
-        <button id="nvidia-remove" type="button" class="secondary" disabled hidden>Remove saved key</button>
-      </div>
+      <p class="hint">Saving a new key replaces the saved one; only one NVIDIA key is kept. Click Clear to delete it.</p>
       <p id="nvidia-result" class="status" role="status" aria-live="polite"></p>
     </section>
 
@@ -137,7 +141,7 @@
       <input id="zai-api-key" type="password" autocomplete="off" spellcheck="false" disabled>
       <div class="row">
         <button id="zai-save" type="button" disabled>Save API key</button>
-        <button id="zai-remove" type="button" class="secondary" disabled hidden>Remove saved key</button>
+        <button id="zai-remove" type="button" class="secondary" disabled hidden>Clear</button>
       </div>
       <p class="hint">Only one key is kept; saving replaces it. The key is checked on the first model request, not when saved.</p>
       <p id="zai-result" class="status" role="status" aria-live="polite"></p>
@@ -150,7 +154,7 @@
       <input id="zai-coding-cn-api-key" type="password" autocomplete="off" spellcheck="false" disabled>
       <div class="row">
         <button id="zai-coding-cn-save" type="button" disabled>Save API key</button>
-        <button id="zai-coding-cn-remove" type="button" class="secondary" disabled hidden>Remove saved key</button>
+        <button id="zai-coding-cn-remove" type="button" class="secondary" disabled hidden>Clear</button>
       </div>
       <p class="hint">Only one key is kept; saving replaces it. The key is checked on the first model request, not when saved.</p>
       <p id="zai-coding-cn-result" class="status" role="status" aria-live="polite"></p>
@@ -163,7 +167,7 @@
       <input id="deepseek-api-key" type="password" autocomplete="off" spellcheck="false" disabled>
       <div class="row">
         <button id="deepseek-save" type="button" disabled>Save API key</button>
-        <button id="deepseek-remove" type="button" class="secondary" disabled hidden>Remove saved key</button>
+        <button id="deepseek-remove" type="button" class="secondary" disabled hidden>Clear</button>
       </div>
       <p class="hint">Only one key is kept; saving replaces it. The key is checked on the first model request, not when saved.</p>
       <p id="deepseek-result" class="status" role="status" aria-live="polite"></p>
@@ -176,7 +180,7 @@
       <input id="kimi-coding-api-key" type="password" autocomplete="off" spellcheck="false" disabled>
       <div class="row">
         <button id="kimi-coding-save" type="button" disabled>Save API key</button>
-        <button id="kimi-coding-remove" type="button" class="secondary" disabled hidden>Remove saved key</button>
+        <button id="kimi-coding-remove" type="button" class="secondary" disabled hidden>Clear</button>
       </div>
       <p class="hint">Only one key is kept; saving replaces it. The key is checked on the first model request, not when saved. Kimi Code sign-in (OAuth) is not supported here.</p>
       <p id="kimi-coding-result" class="status" role="status" aria-live="polite"></p>
@@ -189,7 +193,7 @@
       <input id="moonshotai-api-key" type="password" autocomplete="off" spellcheck="false" disabled>
       <div class="row">
         <button id="moonshotai-save" type="button" disabled>Save API key</button>
-        <button id="moonshotai-remove" type="button" class="secondary" disabled hidden>Remove saved key</button>
+        <button id="moonshotai-remove" type="button" class="secondary" disabled hidden>Clear</button>
       </div>
       <p class="hint">Only one key is kept; saving replaces it. The key is checked on the first model request, not when saved.</p>
       <p id="moonshotai-result" class="status" role="status" aria-live="polite"></p>
@@ -202,7 +206,7 @@
       <input id="moonshotai-cn-api-key" type="password" autocomplete="off" spellcheck="false" disabled>
       <div class="row">
         <button id="moonshotai-cn-save" type="button" disabled>Save API key</button>
-        <button id="moonshotai-cn-remove" type="button" class="secondary" disabled hidden>Remove saved key</button>
+        <button id="moonshotai-cn-remove" type="button" class="secondary" disabled hidden>Clear</button>
       </div>
       <p class="hint">Only one key is kept; saving replaces it. The key is checked on the first model request, not when saved.</p>
       <p id="moonshotai-cn-result" class="status" role="status" aria-live="polite"></p>
@@ -378,6 +382,8 @@
       if (service?.state === "pending" && service.operation?.id && !macosServiceBusy) followMacosOperation(service);
       const copilot = status.copilot || {};
       setMessage(document.getElementById("copilot-status"), copilot.configured ? "GitHub Copilot is configured." : "GitHub Copilot is not configured yet.", copilot.configured ? "success" : "");
+      renderLogout("chatgpt", chatgpt.configured === true);
+      renderLogout("copilot", copilot.configured === true);
       renderNvidiaStatus(status.nvidia);
       for (const provider of keyProviders) renderKeyProviderStatus(provider, status[provider]);
       document.getElementById("storage-path").textContent = `Credential directory: ${String(status.storagePath || "managed by the local service")}`;
@@ -784,6 +790,7 @@
         for (const id of ["chatgpt-status", "copilot-status"]) {
           setMessage(document.getElementById(id), "Unable to load status. Make sure the local service is running, then try again.", "error");
         }
+        for (const provider of providers) renderLogout(provider, false);
         renderNvidiaStatus(undefined);
         for (const provider of keyProviders) renderKeyProviderStatus(provider, undefined);
         document.getElementById("storage-path").textContent = "Credential directory: temporarily unavailable";
@@ -891,6 +898,35 @@
       setMessage(statusElement, "Authorization timed out. If you have not finished, start login again.", "error");
     }
 
+    // Logout is offered only when stored credentials exist; the environment OPENAI_API_KEY is not affected.
+    const logoutBusy = { chatgpt: false, copilot: false };
+    function renderLogout(provider, configured) {
+      const button = document.getElementById(`${provider}-logout`);
+      button.hidden = !configured;
+      button.disabled = !configured || logoutBusy[provider];
+    }
+
+    async function logout(provider) {
+      const button = document.getElementById(`${provider}-logout`);
+      if (button.disabled) return;
+      logoutBusy[provider] = true;
+      button.disabled = true;
+      const name = provider === "chatgpt" ? "ChatGPT" : "GitHub Copilot";
+      setMessage(document.getElementById(`${provider}-status`), `Logging out of ${name}…`);
+      try {
+        const response = await apiRequest(`/api/auth/${provider}/logout`, { method: "POST", body: "{}" });
+        document.getElementById(`${provider}-flow`).hidden = true;
+        await refreshStatus();
+        setMessage(document.getElementById(`${provider}-flow-status`), "");
+        if (response.changed) setMessage(document.getElementById(`${provider}-status`), `Logged out of ${name}. Saved credentials were removed.`, "success");
+      } catch (error) {
+        setMessage(document.getElementById(`${provider}-status`), error.httpStatus ? error.message : `Unable to log out of ${name}. Please try again.`, "error");
+      } finally {
+        logoutBusy[provider] = false;
+        button.disabled = button.hidden;
+      }
+    }
+
     async function startLogin(provider) {
       const button = document.getElementById(`${provider}-start`);
       const flowPanel = document.getElementById(`${provider}-flow`);
@@ -967,6 +1003,7 @@
     for (const provider of providers) {
       document.getElementById(`${provider}-start`).addEventListener("click", () => startLogin(provider));
       document.getElementById(`${provider}-copy`).addEventListener("click", () => copyCode(provider));
+      document.getElementById(`${provider}-logout`).addEventListener("click", () => logout(provider));
     }
     // Fill cells with textContent so upstream strings such as model names are never parsed as HTML.
     function cacheCell(text, numeric) {
