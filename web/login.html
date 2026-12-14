@@ -211,6 +211,32 @@
       <p class="hint">Only one key is kept; saving replaces it. The key is checked on the first model request, not when saved.</p>
       <p id="moonshotai-cn-result" class="status" role="status" aria-live="polite"></p>
     </section>
+
+    <section class="card" aria-labelledby="minimax-heading">
+      <h2 id="minimax-heading">MiniMax (global)</h2>
+      <p id="minimax-status" class="status" role="status" aria-live="polite">Loading MiniMax status…</p>
+      <label for="minimax-api-key">MiniMax API key (api.minimax.io)</label>
+      <input id="minimax-api-key" type="password" autocomplete="off" spellcheck="false" disabled>
+      <div class="row">
+        <button id="minimax-save" type="button" disabled>Save API key</button>
+        <button id="minimax-remove" type="button" class="secondary" disabled hidden>Clear</button>
+      </div>
+      <p class="hint">Only one key is kept; saving replaces it. The key is checked on the first model request, not when saved.</p>
+      <p id="minimax-result" class="status" role="status" aria-live="polite"></p>
+    </section>
+
+    <section class="card" aria-labelledby="minimax-cn-heading">
+      <h2 id="minimax-cn-heading">MiniMax CN</h2>
+      <p id="minimax-cn-status" class="status" role="status" aria-live="polite">Loading MiniMax CN status…</p>
+      <label for="minimax-cn-api-key">MiniMax API key (api.minimaxi.com)</label>
+      <input id="minimax-cn-api-key" type="password" autocomplete="off" spellcheck="false" disabled>
+      <div class="row">
+        <button id="minimax-cn-save" type="button" disabled>Save API key</button>
+        <button id="minimax-cn-remove" type="button" class="secondary" disabled hidden>Clear</button>
+      </div>
+      <p class="hint">Only one key is kept; saving replaces it. The key is checked on the first model request, not when saved.</p>
+      <p id="minimax-cn-result" class="status" role="status" aria-live="polite"></p>
+    </section>
     </div>
 
     <div id="panel-settings" role="tabpanel" aria-labelledby="tab-settings" hidden>
@@ -429,11 +455,12 @@
       }
     }
 
-    // One script for the API-key cards (Z.ai, DeepSeek, Kimi, Moonshot); element ids are prefixed with the provider name.
-    const keyProviders = ["zai", "zai-coding-cn", "deepseek", "kimi-coding", "moonshotai", "moonshotai-cn"];
+    // One script for the API-key cards (Z.ai, DeepSeek, Kimi, Moonshot, MiniMax); element ids are prefixed with the provider name.
+    const keyProviders = ["zai", "zai-coding-cn", "deepseek", "kimi-coding", "moonshotai", "moonshotai-cn", "minimax", "minimax-cn"];
     const keyProviderNames = { "zai": { name: "Z.ai", env: "ZAI_API_KEY" }, "zai-coding-cn": { name: "Z.ai Coding CN", env: "ZAI_CODING_CN_API_KEY" },
       "deepseek": { name: "DeepSeek", env: "DEEPSEEK_API_KEY" }, "kimi-coding": { name: "Kimi For Coding", env: "KIMI_API_KEY" },
-      "moonshotai": { name: "Moonshot AI", env: "MOONSHOT_API_KEY" }, "moonshotai-cn": { name: "Moonshot AI CN", env: "MOONSHOT_CN_API_KEY" } };
+      "moonshotai": { name: "Moonshot AI", env: "MOONSHOT_API_KEY" }, "moonshotai-cn": { name: "Moonshot AI CN", env: "MOONSHOT_CN_API_KEY" },
+      "minimax": { name: "MiniMax", env: "MINIMAX_API_KEY" }, "minimax-cn": { name: "MiniMax CN", env: "MINIMAX_CN_API_KEY" } };
     const keyProviderState = Object.fromEntries(keyProviders.map((provider) => [provider, { status: undefined, busy: false }]));
     function renderKeyProviderStatus(provider, status) {
       const state = keyProviderState[provider];

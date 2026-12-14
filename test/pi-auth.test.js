@@ -40,7 +40,8 @@ test("local credential availability validates structure without refreshing, migr
     [{}, { ZAI_API_KEY: " \t", ZAI_CODING_CN_API_KEY: 1 }, false, false],
     [{ deepseek: { type: "api_key", key: "sk-fixture" } }, { DEEPSEEK_API_KEY: " " }, false, false, false, false, false, true],
     [{ "kimi-coding": { type: "api_key", key: "sk-kimi" } }, { MOONSHOT_CN_API_KEY: "sk-cn" }, false, false, false, false, false, false, true, false, true],
-    [{ moonshotai: { type: "api_key", key: " " } }, { MOONSHOT_API_KEY: "sk-global" }, false, false, false, false, false, false, false, true, false]
+    [{ moonshotai: { type: "api_key", key: " " } }, { MOONSHOT_API_KEY: "sk-global" }, false, false, false, false, false, false, false, true, false],
+    [{ minimax: { type: "api_key", key: "sk-mm" } }, { MINIMAX_CN_API_KEY: " sk-mm-cn " }, false, false, false, false, false, false, false, false, false, true, true],
   ];
   for (const invalid of [null, {}, { ...api, key: " " }, { ...api, key: 1 },
     { ...oauth, access: " " }, { ...oauth, refresh: "\t" }, { ...oauth, expires: "0" },
@@ -48,7 +49,7 @@ test("local credential availability validates structure without refreshing, migr
     cases.push([{ openai: invalid, "github-copilot": invalid }, {}, false, false]);
   }
   for (const [auth, env, openai, copilot, nvidia = false, zai = false, zaiCodingCn = false, deepseek = false,
-    kimi = false, moonshot = false, moonshotCn = false] of cases) {
+    kimi = false, moonshot = false, moonshotCn = false, minimax = false, minimaxCn = false] of cases) {
     let reads = 0;
     const store = {
       readAuth(options) { reads++; assert.deepEqual(options, { readOnly: true }); return auth; },
@@ -58,7 +59,8 @@ test("local credential availability validates structure without refreshing, migr
     };
     const before = JSON.stringify(auth);
     assert.deepEqual(readCredentialAvailability({ env, store }), { openai, "github-copilot": copilot, nvidia, zai, "zai-coding-cn": zaiCodingCn, deepseek,
-      "kimi-coding": kimi, moonshotai: moonshot, "moonshotai-cn": moonshotCn });
+      "kimi-coding": kimi, moonshotai: moonshot, "moonshotai-cn": moonshotCn,
+      minimax, "minimax-cn": minimaxCn });
     assert.equal(reads, 1);
     assert.equal(JSON.stringify(auth), before);
   }

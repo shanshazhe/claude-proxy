@@ -198,3 +198,74 @@ test("Kimi thinking follows each model family's format", async () => {
   // K2.7 code cannot turn thinking off, so no switch is sent without an effort.
   assert.deepEqual(await wire("moonshotai-cn", "kimi-k2.7-code", {}), { thinking: undefined, reasoning_effort: undefined });
 });
+
+// MiniMax uses Anthropic Messages, so its replies are Anthropic SSE.
+const { claudeSse, claudeEvents } = require("./helpers/claude-fixture");
+async function sendMiniMax(provider, id, body = {}, { env = {}, usage } = {}) {
+  const calls = [];
+  const stats = [];
+  const response = await requestPiModel({ model: `anthropic/${provider}/${id}`, max_tokens: 16000, system: "Fixture instructions",
+    tools: [{ name: "lookup", description: "Look up", input_schema: { type: "object", properties: {} } }],
+    messages: [{ role: "user", content: "Hello" }], ...body }, {
+    route: await route(provider, id), apiKey: "sk-fixture-minimax", env, onCacheUsage: (value) => stats.push(value),
+    fetchImpl: async (url, options) => {
+      calls.push({ url, headers: new Headers(options.headers), payload: JSON.parse(options.body) });
+      return claudeSse(claudeEvents({ model: id, ...(usage ? { usage } : {}) }));
+    }
+  });
+  return { response, calls, stats };
+}
+
+test("MiniMax uses Anthropic Messages at its own endpoint with an x-api-key, not the Copilot path", async () => {
+  for (const [provider, base] of [["minimax", "https://api.minimax.io/anthropic"], ["minimax-cn", "https://api.minimaxi.com/anthropic"]]) {
+    const { calls, response } = await sendMiniMax(provider, "MiniMax-M3");
+    assert.equal(new URL(calls[0].url).origin + new URL(calls[0].url).pathname, `${base}/v1/messages`);
+    assert.equal(calls[0].headers.get("x-api-key"), "sk-fixture-minimax");
+    assert.equal(calls[0].headers.get("authorization"), null);
+    assert.equal(calls[0].payload.model, "MiniMax-M3");
+    assert.equal(response.content[0].text, "native reply");
+  }
+  assert.deepEqual(getModelCapabilities("x", () => ({ owned_by: "minimax", api: "anthropic-messages" })), { count: "estimate", search: "web-access" });
+});
+
+test("MiniMax caching follows Pi: ephemeral breakpoints on system, last tool and last message, no 1h TTL even with PI_CACHE_RETENTION=long", async () => {
+  const previous = process.env.PI_CACHE_RETENTION;
+  process.env.PI_CACHE_RETENTION = "long";
+  try {
+    const { payload } = (await sendMiniMax("minimax", "MiniMax-M2.7", {}, { env: { PI_CACHE_RETENTION: "long" } })).calls[0];
+    const ephemeral = { type: "ephemeral" };
+    assert.deepEqual(payload.system.at(-1).cache_control, ephemeral);
+    assert.deepEqual(payload.tools.at(-1).cache_control, ephemeral);
+    assert.deepEqual(payload.messages.at(-1).content.at(-1).cache_control, ephemeral);
+  } finally {
+    if (previous === undefined) delete process.env.PI_CACHE_RETENTION;
+    else process.env.PI_CACHE_RETENTION = previous;
+  }
+});
+
+test("MiniMax cache usage counts Anthropic cache reads and writes", async () => {
+  const { stats, response } = await sendMiniMax("minimax-cn", "MiniMax-M2.7", {},
+    { usage: { input_tokens: 40, cache_read_input_tokens: 50, cache_creation_input_tokens: 10, output_tokens: 1 } });
+  assert.deepEqual({ ...stats[0], prefix_id: undefined }, { model: "minimax-cn/MiniMax-M2.7", auth_kind: "minimax-cn", prefix_id: undefined,
+    total_input_tokens: 100, cache_read_input_tokens: 50, cache_creation_input_tokens: 10, uncached_input_tokens: 50, cache_hit_percent: 50 });
+  assert.match(stats[0].prefix_id, /^[0-9a-f]{12}$/);
+  assert.equal(response.usage.cache_creation_input_tokens, 10);
+});
+
+test("MiniMax thinking: budget models keep the client's budget, adaptive models get an effort, otherwise disabled", async () => {
+  const budget = await sendMiniMax("minimax", "MiniMax-M2.7", { thinking: { type: "enabled", budget_tokens: 4096 } });
+  assert.equal(budget.calls[0].payload.thinking.type, "enabled");
+  assert.equal(budget.calls[0].payload.thinking.budget_tokens, 4096);
+  const clamped = await sendMiniMax("minimax", "MiniMax-M2.7", { max_tokens: 3000, thinking: { type: "enabled", budget_tokens: 4096 } });
+  assert.equal(clamped.calls[0].payload.thinking.budget_tokens, 1976, "the budget stays below max_tokens");
+  const adaptive = await sendMiniMax("minimax", "MiniMax-M3.1-Flash", { thinking: { type: "adaptive" }, output_config: { effort: "high" } });
+  assert.equal(adaptive.calls[0].payload.thinking.type, "adaptive");
+  assert.deepEqual(adaptive.calls[0].payload.output_config, { effort: "high" });
+  const off = await sendMiniMax("minimax", "MiniMax-M3");
+  assert.deepEqual(off.calls[0].payload.thinking, { type: "disabled" });
+});
+
+test("MiniMax tool_choice none uses the Anthropic object form", async () => {
+  const { payload } = (await sendMiniMax("minimax", "MiniMax-M3", { tool_choice: { type: "none" } })).calls[0];
+  assert.deepEqual(payload.tool_choice, { type: "none" });
+});

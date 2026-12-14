@@ -757,3 +757,15 @@ test("logout removes only the stored ChatGPT or Copilot credentials and refreshe
   assert.equal(JSON.parse((await api("/api/auth/status")).text).copilot.configured, false);
   assert.deepEqual(changes, ["openai-codex", "github-copilot"]);
 });
+
+test("MiniMax keys use the provider-key route; MINIMAX_CN_API_KEY locks only the CN card", async (t) => {
+  const { api, page, store } = await fixture(t, { env: { MINIMAX_CN_API_KEY: "sk-fixture-mm-cn-env" } });
+  for (const provider of ["minimax", "minimax-cn"]) assert.ok(page.text.includes(`id="${provider}-api-key" type="password"`));
+  const post = (body) => api("/api/auth/provider-key/configure", { method: "POST", body: JSON.stringify(body) });
+  assert.equal((await post({ provider: "minimax", apiKey: "sk-fixture-mm-3333" })).status, 200);
+  assert.equal((await post({ provider: "minimax-cn", apiKey: "sk-fixture-mm-cn" })).status, 409);
+  const status = JSON.parse((await api("/api/auth/status")).text);
+  assert.deepEqual(status.minimax, { configured: true, environmentOverride: false, suffix: "3333" });
+  assert.deepEqual(status["minimax-cn"], { configured: true, environmentOverride: true, suffix: "" });
+  assert.equal(store.readAuth().minimax.key, "sk-fixture-mm-3333");
+});
