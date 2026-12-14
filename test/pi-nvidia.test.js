@@ -72,7 +72,7 @@ test("NVIDIA discovery adds live chat models, without affecting GPT-only discove
   assert.equal(calls, 1);
 });
 
-test("NVIDIA discovery uses the first saved key and inference cycles through saved keys", async () => {
+test("NVIDIA discovery and inference use the single saved key", async () => {
   const auth = {};
   const store = { readAuth: () => auth };
   let activeKey = key;
@@ -87,28 +87,27 @@ test("NVIDIA discovery uses the first saved key and inference cycles through sav
   } }));
   const read = () => discover({ waitForRefresh: true });
   assert.deepEqual((await read()).data.map(({ id }) => id), [gpt]);
-  const check = async (newest, expectedKeys) => {
-    activeKey = key;
+  const check = async (expectedKey) => {
+    activeKey = expectedKey;
     discover.invalidate("nvidia");
     const route = (await read()).data.find(({ id }) => id === glm);
     assert.ok(route);
-    for (const expected of expectedKeys) {
-      const body = { model: glm, messages: [{ role: "user", content: "hi" }] };
-      const result = await requestPiModel(body, { route, store, env: {}, fetchImpl: async (_url, { headers }) => {
-        assert.equal(new Headers(headers).get("authorization"), `Bearer ${expected}`);
-        return chatSse({ role: "assistant", content: "saved key works" }, "stop");
-      } });
-      assert.equal(result.content[0].text, "saved key works");
-    }
+    const body = { model: glm, messages: [{ role: "user", content: "hi" }] };
+    const result = await requestPiModel(body, { route, store, env: {}, fetchImpl: async (_url, { headers }) => {
+      assert.equal(new Headers(headers).get("authorization"), `Bearer ${expectedKey}`);
+      return chatSse({ role: "assistant", content: "saved key works" }, "stop");
+    } });
+    assert.equal(result.content[0].text, "saved key works");
   };
   const second = "second-fixture-key";
-  const third = "third-fixture-key";
+  // The saved key (not the fixture env key) serves inference; saving replaces it.
+  auth.nvidia = { type: "api_key", key };
+  await check(key);
+  auth.nvidia = { type: "api_key", key: second };
+  await check(second);
+  // The former multi-key list format is readable; the first entry wins.
   auth.nvidia = { keys: [{ id: "first", key }, { id: "second", key: second }] };
-  await check(second, [key, second, key]);
-  auth.nvidia.keys.push({ id: "third", key: third });
-  await check(third, [key, second, third]);
-  auth.nvidia.keys.splice(1);
-  await check(key, [key, key]);
+  await check(key);
   delete auth.nvidia;
   discover.invalidate("nvidia");
   assert.equal(getGatewayModel(glm), undefined);
@@ -373,19 +372,11 @@ test("NVIDIA passes Claude Code's max_tokens through instead of clamping to mode
   assert.deepEqual(seen, [64000, 4096]);
 });
 
-test("NVIDIA 429 demotes the key and restarts from the first key", async () => {
+test("NVIDIA 429 is reported unchanged with no retry or key change", async () => {
   const route = { id: glm, owned_by: "nvidia", api: "openai-completions" };
   const body = { model: glm, messages: [{ role: "user", content: "hi" }] };
-  let keys = [
-    { id: "first", key: "no-retry-first" }, { id: "second", key: "no-retry-second" }, { id: "third", key: "no-retry-third" }
-  ];
-  const demoted = [];
-  const store = { readAuth: () => ({ nvidia: { keys } }), demoteNvidiaKey: (apiKey) => {
-    const index = keys.findIndex((entry) => entry.key === apiKey);
-    if (index < 0 || index === keys.length - 1) return;
-    keys = [...keys.slice(0, index), ...keys.slice(index + 1), keys[index]];
-    demoted.push(apiKey);
-  } };
+  const keys = [{ id: "first", key: "no-retry-only" }];
+  const store = { readAuth: () => ({ nvidia: { keys } }) };
   const attempted = [];
   let entered, release;
   const enteredOther = new Promise((resolve) => { entered = resolve; });
@@ -409,34 +400,20 @@ test("NVIDIA 429 demotes the key and restarts from the first key", async () => {
     assert.equal(attempted.length, 2);
   } finally { release(); }
   assert.equal((await other).content[0].text, "other request works");
-  assert.deepEqual(demoted, ["no-retry-second"]);
-  assert.deepEqual(keys.map(({ id }) => id), ["first", "third", "second"]);
+  assert.deepEqual(keys.map(({ id }) => id), ["first"]);
   assert.equal((await send(() => chatSse({ role: "assistant", content: "next request works" }, "stop"))).content[0].text, "next request works");
-  assert.deepEqual(attempted.map(([auth]) => auth), ["Bearer no-retry-first", "Bearer no-retry-second", "Bearer no-retry-first"]);
-  await send(() => chatSse({ role: "assistant", content: "third key works" }, "stop"));
-  assert.deepEqual(attempted.at(-1), ["Bearer no-retry-third", glm]);
-  await send(() => chatSse({ role: "assistant", content: "demoted key works" }, "stop"));
-  assert.deepEqual(attempted.at(-1), ["Bearer no-retry-second", glm]);
+  assert.deepEqual(attempted.map(([auth]) => auth), ["Bearer no-retry-only", "Bearer no-retry-only", "Bearer no-retry-only"]);
 });
 
-test("NVIDIA non-429/401/403 4xx does not demote the key", async () => {
+test("NVIDIA upstream errors are returned unchanged regardless of status", async () => {
   const route = { id: glm, owned_by: "nvidia", api: "openai-completions" };
   const body = { model: glm, messages: [{ role: "user", content: "hi" }] };
-  const demoted = [];
-  const store = { readAuth: () => ({ nvidia: { keys: [
-    { id: "first", key: "bad-request-first" }, { id: "second", key: "bad-request-second" }
-  ] } }), demoteNvidiaKey: (apiKey) => { demoted.push(apiKey); } };
-  for (const status of [400, 404, 422]) {
+  const store = { readAuth: () => ({ nvidia: { type: "api_key", key: "bad-request-only" } }) };
+  for (const status of [400, 401, 403, 404, 422, 429]) {
     await assert.rejects(requestPiModel(body, { route, store, env: {},
-      fetchImpl: () => Response.json({ status, title: "Bad Request" }, { status }) }),
+      fetchImpl: () => Response.json({ status, title: "Upstream" }, { status }) }),
     (error) => error.status === status);
   }
-  for (const status of [401, 403]) {
-    await assert.rejects(requestPiModel(body, { route, store, env: {},
-      fetchImpl: () => Response.json({ status, title: "Unauthorized" }, { status }) }),
-    (error) => error.status === status);
-  }
-  assert.deepEqual(demoted, ["bad-request-second", "bad-request-first"]);
 });
 
 test("an NVIDIA stream that already sent text is never replayed on another key", async () => {

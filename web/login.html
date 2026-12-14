@@ -24,14 +24,6 @@
     .intro { color: #526176; margin: 0 0 22px; }
     .card { background: #fff; border: 1px solid #dce2ec; border-radius: 14px; padding: 20px; margin: 14px 0; box-shadow: 0 3px 14px rgb(24 39 75 / 5%); }
     .row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
-    #nvidia-keys { list-style: none; padding: 0; }
-    #nvidia-keys li { margin: 8px 0; display: flex; align-items: center; gap: 4px; }
-    #nvidia-keys li[draggable="true"] { cursor: grab; }
-    #nvidia-keys li.dragging { opacity: .5; }
-    #nvidia-keys li.drag-over { outline: 2px dashed #2457c5; outline-offset: 2px; }
-    #nvidia-keys .key-label { flex: none; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .95rem; }
-    button.key-remove { min-height: 24px; width: 24px; padding: 0; border-radius: 6px; background: transparent; color: #526176; font-size: 1.1rem; line-height: 1; display: inline-flex; align-items: center; justify-content: center; transform: translateY(1px); }
-    button.key-remove:hover { background: #fdeaea; color: #b42318; }
     .status { color: #526176; margin: 4px 0 12px; }
     .status[data-kind="success"] { color: #137044; }
     .status[data-kind="error"] { color: #b42318; }
@@ -116,9 +108,10 @@
       <div class="row">
         <button id="nvidia-save" type="button" disabled>Add API key</button>
       </div>
-      <p id="nvidia-saved-heading"><strong>Saved keys</strong></p>
-      <ul id="nvidia-keys" aria-labelledby="nvidia-saved-heading"></ul>
-      <p class="hint">Drag a key onto another key to swap their positions. The first key is used first. Click × to remove a key. When NVIDIA returns 429 or 401/403, that key is moved to the end and the next request starts from the first key. Other 4xx leave the order unchanged.</p>
+      <p class="hint">Saving a new key replaces the saved one; only one NVIDIA key is kept. Click Remove saved key to delete it.</p>
+      <div class="row">
+        <button id="nvidia-remove" type="button" class="secondary" disabled hidden>Remove saved key</button>
+      </div>
       <p id="nvidia-result" class="status" role="status" aria-live="polite"></p>
     </section>
 
@@ -255,77 +248,32 @@
     function renderNvidiaStatus(status) {
       nvidiaStatus = status;
       const input = document.getElementById("nvidia-api-key");
-      const supportsKeyList = Array.isArray(status?.keys);
-      input.disabled = !supportsKeyList || status.environmentOverride || nvidiaBusy;
+      const remove = document.getElementById("nvidia-remove");
+      const supported = typeof status?.suffix === "string";
+      input.disabled = !supported || status.environmentOverride || nvidiaBusy;
       document.getElementById("nvidia-save").disabled = input.disabled;
-      const rows = (supportsKeyList ? status.keys : []).map((key, index) => {
-        const row = document.createElement("li");
-        row.className = "row";
-        row.draggable = !input.disabled;
-        row.dataset.keyId = key.id;
-        const label = document.createElement("span");
-        label.className = "key-label";
-        label.textContent = `Key ${index + 1} · ••••${key.suffix}`;
-        const remove = document.createElement("button");
-        remove.type = "button";
-        remove.className = "key-remove";
-        remove.textContent = "×";
-        remove.setAttribute("aria-label", `Remove NVIDIA key ${index + 1}`);
-        remove.disabled = input.disabled;
-        remove.addEventListener("click", () => saveNvidiaKey(key.id));
-        row.addEventListener("dragstart", (event) => {
-          if (input.disabled) { event.preventDefault(); return; }
-          event.dataTransfer.setData("text/plain", key.id);
-          event.dataTransfer.effectAllowed = "move";
-          row.classList.add("dragging");
-        });
-        row.addEventListener("dragover", (event) => {
-          if (input.disabled) return;
-          event.preventDefault();
-          event.dataTransfer.dropEffect = "move";
-          row.classList.add("drag-over");
-        });
-        row.addEventListener("dragleave", () => row.classList.remove("drag-over"));
-        row.addEventListener("drop", (event) => {
-          event.preventDefault();
-          row.classList.remove("drag-over");
-          const id = event.dataTransfer.getData("text/plain");
-          if (!id || id === key.id || input.disabled) return;
-          const order = [...document.getElementById("nvidia-keys").children].map((item) => item.dataset.keyId);
-          const from = order.indexOf(id);
-          const target = order.indexOf(key.id);
-          if (from < 0 || target < 0) return;
-          [order[from], order[target]] = [order[target], order[from]];
-          return saveNvidiaKeyOrder(order);
-        });
-        row.addEventListener("dragend", () => {
-          row.classList.remove("dragging");
-          row.classList.remove("drag-over");
-        });
-        row.replaceChildren(label, remove);
-        return row;
-      });
-      document.getElementById("nvidia-keys").replaceChildren(...rows);
+      remove.hidden = !supported || !status.configured || status.environmentOverride || nvidiaBusy;
+      remove.disabled = remove.hidden;
       setMessage(document.getElementById("nvidia-status"), !status ? "NVIDIA Build status is unavailable."
-        : !supportsKeyList ? "Restart the local proxy to manage saved NVIDIA keys."
+        : !supported ? "Restart the local proxy to manage the saved NVIDIA key."
           : status.environmentOverride ? "NVIDIA_API_KEY is set in the proxy environment and takes precedence."
-          : status.configured ? "NVIDIA Build is configured." : "No NVIDIA Build key is saved.", status?.configured ? "success" : "");
+          : status.configured ? `NVIDIA Build is configured (saved key ••••${status.suffix}).` : "No NVIDIA Build key is saved.", status?.configured ? "success" : "");
     }
 
-    async function saveNvidiaKey(removeId) {
+    async function saveNvidiaKey(remove) {
       const input = document.getElementById("nvidia-api-key");
-      if (input.disabled || (removeId && !nvidiaStatus.keys?.some((key) => key.id === removeId))) return;
+      if (input.disabled || (remove && !nvidiaStatus?.configured)) return;
       const result = document.getElementById("nvidia-result");
-      const apiKey = removeId ? "" : input.value.trim();
-      if (!removeId && !apiKey) { setMessage(result, "Enter an NVIDIA Build API key.", "error"); return; }
+      const apiKey = remove ? "" : input.value.trim();
+      if (!remove && !apiKey) { setMessage(result, "Enter an NVIDIA Build API key.", "error"); return; }
       nvidiaBusy = true;
-      if (!removeId) input.value = "";
+      if (!remove) input.value = "";
       renderNvidiaStatus(nvidiaStatus);
-      setMessage(result, removeId ? "Removing the saved key…" : "Checking the key with NVIDIA Build…");
+      setMessage(result, remove ? "Removing the saved key…" : "Checking the key with NVIDIA Build…");
       try {
-        const body = removeId ? { removeId } : { apiKey };
+        const body = remove ? { remove: true } : { apiKey };
         const response = await apiRequest("/api/auth/nvidia/configure", { method: "POST", body: JSON.stringify(body), timeoutMs: 15000 });
-        setMessage(result, removeId ? (response.changed ? "Saved key removed." : "That key is already removed.")
+        setMessage(result, remove ? (response.changed ? "Saved key removed." : "No saved key to remove.")
           : response.changed ? "Key saved. Start a new Claude Code session if /model still shows the old list." : "This key is already saved.", "success");
       } catch (error) {
         setMessage(result, error.httpStatus ? error.message : "Unable to update the NVIDIA key. Please try again.", "error");
@@ -335,22 +283,6 @@
       }
     }
 
-    async function saveNvidiaKeyOrder(order) {
-      if (nvidiaBusy || !nvidiaStatus?.keys?.length) return;
-      const result = document.getElementById("nvidia-result");
-      nvidiaBusy = true;
-      renderNvidiaStatus(nvidiaStatus);
-      setMessage(result, "Saving key order…");
-      try {
-        const response = await apiRequest("/api/auth/nvidia/configure", { method: "POST", body: JSON.stringify({ order }), timeoutMs: 15000 });
-        setMessage(result, response.changed ? "Key order saved." : "The key order is already up to date.", "success");
-      } catch (error) {
-        setMessage(result, error.httpStatus ? error.message : "Unable to save the NVIDIA key order.", "error");
-      } finally {
-        nvidiaBusy = false;
-        await refreshStatus();
-      }
-    }
 
     let projectMemoryBusy = false;
     let projectMemoryMessage = null;
@@ -820,7 +752,8 @@
       }
     }
 
-    document.getElementById("nvidia-save").addEventListener("click", () => saveNvidiaKey());
+    document.getElementById("nvidia-save").addEventListener("click", () => saveNvidiaKey(false));
+    document.getElementById("nvidia-remove").addEventListener("click", () => saveNvidiaKey(true));
     document.getElementById("cli-configure").addEventListener("click", () => configureSetup("cli", "/api/auth/claude/configure"));
     document.getElementById("hud-install").addEventListener("change", installHud);
     document.getElementById("online-summary-enabled").addEventListener("change", () =>

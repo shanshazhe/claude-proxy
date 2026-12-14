@@ -3,23 +3,22 @@ const assert = require("node:assert/strict");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
-const { createCredentialStore } = require("../lib/credential-store");
+const { createCredentialStore, savedNvidiaKey } = require("../lib/credential-store");
 
-test("NVIDIA keys can be reordered and a rate-limited key demoted to the end", (t) => {
+test("only one NVIDIA key is kept: saving replaces, remove clears, list format reads its first entry", (t) => {
   const { store } = fixture(t);
   store.saveNvidiaKey("nvapi-a");
+  assert.deepEqual(store.readAuth().nvidia, { type: "api_key", key: "nvapi-a" });
   store.saveNvidiaKey("nvapi-b");
-  store.saveNvidiaKey("nvapi-c");
-  const ids = () => store.readAuth().nvidia.keys.map(({ id }) => id);
-  const [a, b, c] = ids();
-  assert.equal(store.reorderNvidiaKeys([c, a, b]), true);
-  assert.deepEqual(ids(), [c, a, b]);
-  assert.equal(store.reorderNvidiaKeys([c, a, b]), false);
-  assert.equal(store.reorderNvidiaKeys([a]), false);
-  assert.equal(store.demoteNvidiaKey("nvapi-a"), true);
-  assert.deepEqual(ids(), [c, b, a]);
-  assert.equal(store.demoteNvidiaKey("nvapi-a"), false);
-  assert.equal(store.demoteNvidiaKey("nvapi-missing"), false);
+  assert.equal(store.readAuth().nvidia.key, "nvapi-b");
+  assert.equal(store.removeNvidiaKey(), true);
+  assert.equal(store.readAuth().nvidia, undefined);
+  assert.equal(store.removeNvidiaKey(), false);
+  // The former multi-key list format remains readable without rewriting the file; the first entry wins.
+  fs.writeFileSync(store.authFile, JSON.stringify({ nvidia: { keys: [
+    { id: "a", key: "nvapi-first" }, { id: "b", key: "nvapi-second" }
+  ] } }));
+  assert.equal(savedNvidiaKey(store.readAuth().nvidia), "nvapi-first");
 });
 
 test("store construction and import without an explicit source leave disk untouched", (t) => {

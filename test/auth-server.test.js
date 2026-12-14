@@ -97,13 +97,13 @@ test("Host, loopback, nonce, Origin and JSON guards reject cross-site requests",
     headers: { "X-Auth-Nonce": nonce, "Content-Type": "application/json" } })).status, 403);
 });
 
-test("NVIDIA key changes are guarded, validated and never returned to the page", async (t) => {
+test("the single NVIDIA key is guarded, validated, replaced and never returned to the page", async (t) => {
   const secret = "nvapi-fixture-first";
   const bad = "nvapi-fixture-invalid";
   const changes = [];
   const upstream = [];
   const route = "/api/auth/nvidia/configure";
-  const { api, page, store } = await fixture(t, { onCredentialsChanged: (provider, options) => changes.push([provider, options.preserveCatalog]),
+  const { api, page, store } = await fixture(t, { onCredentialsChanged: (provider) => changes.push(provider),
     fetchImpl: async (url, options) => {
       assert.equal(url, "https://integrate.api.nvidia.com/v1/models");
       assert.equal(options.redirect, "error");
@@ -123,61 +123,42 @@ test("NVIDIA key changes are guarded, validated and never returned to the page",
   assert.equal(saved.status, 200);
   assert.deepEqual(JSON.parse(saved.text), { success: true, changed: true });
   const status = await api("/api/auth/status");
-  const { keys, configured, environmentOverride } = JSON.parse(status.text).nvidia;
+  const { suffix, configured, environmentOverride } = JSON.parse(status.text).nvidia;
   assert.equal(configured, true);
   assert.equal(environmentOverride, false);
-  assert.deepEqual(keys, [{ id: "legacy", suffix: "gacy" }, { id: keys[1].id, suffix: "irst" }]);
+  assert.equal(suffix, "irst");
   for (const key of [legacy, secret]) assert.ok(!status.text.includes(key));
-  assert.equal(JSON.parse((await post({ apiKey: secret })).text).changed, false);
+  // Saving again replaces the single key after another upstream validation.
+  assert.equal(JSON.parse((await post({ apiKey: secret })).text).changed, true);
   const rejected = await post({ apiKey: bad });
   assert.equal(rejected.status, 400);
   assert.ok(!rejected.text.includes(bad));
-  assert.deepEqual(store.readAuth().nvidia.keys.map(({ key }) => key), [legacy, secret]);
-  const reordered = await post({ order: [keys[1].id, "legacy"] });
-  assert.equal(reordered.status, 200);
-  assert.equal(JSON.parse(reordered.text).changed, true);
-  assert.deepEqual(JSON.parse((await api("/api/auth/status")).text).nvidia.keys.map(({ suffix }) => suffix), ["irst", "gacy"]);
-  assert.equal(JSON.parse((await post({ order: ["legacy"] })).text).error, "The saved key order is out of date. Reload the page and try again.");
-  assert.equal((await post({ removeId: keys[1].id })).status, 200);
-  const after = JSON.parse((await api("/api/auth/status")).text).nvidia;
-  assert.deepEqual(after.keys, [{ id: "legacy", suffix: "gacy" }]);
-  assert.equal(JSON.parse((await post({ removeId: "legacy" })).text).changed, true);
-  assert.equal(JSON.parse((await post({ removeId: "legacy" })).text).changed, false);
+  assert.equal(store.readAuth().nvidia.key, secret);
+  assert.equal((await post({ remove: true })).status, 200);
+  assert.equal(JSON.parse((await post({ remove: true })).text).changed, false);
   assert.equal(store.readAuth().nvidia, undefined);
   assert.equal(store.readAuth().openai.key, "unchanged");
   assert.deepEqual(upstream, [`Bearer ${secret}`, `Bearer ${secret}`, `Bearer ${bad}`]);
-  assert.deepEqual(changes, [["nvidia", false], ["nvidia", true], ["nvidia", true], ["nvidia", false]]);
+  assert.deepEqual(changes, ["nvidia", "nvidia", "nvidia"]);
 });
 
-test("removing a saved NVIDIA key preserves the catalog during an outage until the last key is removed", async (t) => {
-  let discover;
-  const { api, store } = await fixture(t, { env: {}, onCredentialsChanged: (provider, { preserveCatalog }) =>
-    discover.invalidate(preserveCatalog ? undefined : provider) });
-  store.saveNvidiaKey("nvapi-fixture-one");
-  store.saveNvidiaKey("nvapi-fixture-two");
-  const id = "z-ai/glm-5.3-flash";
-  let offline = false;
-  const unconfigured = async () => { throw new Error("not configured"); };
-  discover = createModelDiscovery({ env: {}, store, loadAuth: unconfigured, loadClaudeAuth: unconfigured,
-    fetchImpl: async () => offline ? Response.json({}, { status: 503 }) : Response.json({ data: [{ id }] }) });
-  const ids = async () => (await discover({ waitForRefresh: true })).data.map((model) => model.id);
-  assert.deepEqual(await ids(), [id]);
-  const { keys } = JSON.parse((await api("/api/auth/status")).text).nvidia;
-  const remove = (removeId) => api("/api/auth/nvidia/configure", { method: "POST", body: JSON.stringify({ removeId }) });
-  offline = true;
-  assert.equal((await remove(keys[0].id)).status, 200);
-  assert.deepEqual(await ids(), [id]);
-  assert.equal((await remove(keys[1].id)).status, 200);
-  assert.deepEqual(await ids(), []);
+test("removing the saved NVIDIA key invalidates the catalog", async (t) => {
+  const changes = [];
+  const { api, store } = await fixture(t, { env: {}, onCredentialsChanged: (provider) => changes.push(provider) });
+  store.saveNvidiaKey("nvapi-fixture-only");
+  const remove = () => api("/api/auth/nvidia/configure", { method: "POST", body: JSON.stringify({ remove: true }) });
+  assert.equal(JSON.parse((await remove()).text).changed, true);
+  assert.equal(store.readAuth().nvidia, undefined);
+  assert.deepEqual(changes, ["nvidia"]);
 });
 
 test("NVIDIA environment override makes the web key controls read-only", async (t) => {
   const { api, store } = await fixture(t, { env: { NVIDIA_API_KEY: "nvapi-fixture-environment" },
     fetchImpl: () => assert.fail("must not validate an unused key") });
   const status = await api("/api/auth/status");
-  assert.deepEqual(JSON.parse(status.text).nvidia, { configured: true, environmentOverride: true, keys: [] });
+  assert.deepEqual(JSON.parse(status.text).nvidia, { configured: true, environmentOverride: true, suffix: "" });
   assert.ok(!status.text.includes("nvapi-fixture-environment"));
-  assert.equal((await api("/api/auth/nvidia/configure", { method: "POST", body: '{"removeId":"legacy"}' })).status, 409);
+  assert.equal((await api("/api/auth/nvidia/configure", { method: "POST", body: '{"remove":true}' })).status, 409);
   assert.equal(fs.existsSync(store.authFile), false);
 });
 
