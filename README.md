@@ -163,6 +163,32 @@ Once a key exists, the gateway adds that endpoint's models from Pi's bundled cat
 
 **Thinking.** When the client enables or adapts thinking, the request sends Z.ai `thinking` with `clear_thinking: false` and, on models that support it, `reasoning_effort` from `output_config.effort` (default medium, clamped to the model). Otherwise thinking is disabled. Earlier reasoning is not sent back upstream. Token counting is a local estimate, built-in WebSearch uses the bundled Web Access backend, and upstream errors such as 429 are returned without a retry.
 
+### DeepSeek API key
+
+DeepSeek uses Pi's `deepseek` provider (`https://api.deepseek.com`, models `deepseek-flash` and `deepseek-v4-pro`). It works like the Z.ai cards above and shares their code: one key on the **DeepSeek** card of the **Login** tab, a format check only (the first model request verifies it), `DEEPSEEK_API_KEY` as the environment override, models from Pi's bundled catalog shown as `anthropic/deepseek/deepseek-v4-pro`, local token estimates and Web Access search, and no retry on upstream errors.
+
+**Caching.** DeepSeek also caches matching prompt prefixes automatically; the gateway sends no cache key, retention field, or `cache_control`, even with `PI_CACHE_RETENTION=long`. Cache hits come from DeepSeek's `usage.prompt_cache_hit_tokens`, are returned as `cache_read_input_tokens`, logged as `Prompt cache usage`, and shown on the **Prompt Cache** tab.
+
+**Thinking.** When the client enables or adapts thinking, the request sends `thinking: { "type": "enabled" }` and `reasoning_effort` from `output_config.effort` (default medium), adjusted to a level the model supports (`deepseek-v4-pro` supports only high and max, so medium becomes high). Otherwise it sends `thinking: { "type": "disabled" }`.
+
+**Known limitation.** In thinking mode DeepSeek requires `reasoning_content` on earlier assistant messages. The gateway does not send earlier reasoning back upstream, so each assistant message gets an empty `reasoning_content`. This passes DeepSeek's format check, but long multi-step tool use in thinking mode has not been verified against the live API.
+
+### Kimi For Coding and Moonshot AI API keys
+
+Three more cards on the **Login** tab use the same shared code as Z.ai and DeepSeek (one key each, format check only, local token estimates, Web Access search, no retry on upstream errors). Only API keys are supported; Kimi Code sign-in (OAuth) is not.
+
+| Card | Provider | Endpoint | Environment override | Models (from Pi) |
+| --- | --- | --- | --- | --- |
+| **Kimi For Coding** | `kimi-coding` | `https://api.kimi.com/coding/v1` | `KIMI_API_KEY` | `k3`, `k3.1-pro`, `kimi-for-coding`, ... |
+| **Moonshot AI (global)** | `moonshotai` | `https://api.moonshot.ai/v1` | `MOONSHOT_API_KEY` | `kimi-k2.6`, `kimi-k3`, `kimi-k3.1-pro`, ... |
+| **Moonshot AI CN** | `moonshotai-cn` | `https://api.moonshot.cn/v1` | `MOONSHOT_CN_API_KEY` | same as global |
+
+Pi uses `MOONSHOT_API_KEY` for both Moonshot endpoints. Their keys are not interchangeable, so the gateway reads the China key from `MOONSHOT_CN_API_KEY` instead. Model IDs carry the provider, for example `anthropic/kimi-coding/k3` and `anthropic/moonshotai-cn/kimi-k3`.
+
+**Caching.** Kimi caches matching prompt prefixes automatically; the gateway sends no cache key, retention field, or `cache_control`, even with `PI_CACHE_RETENTION=long`. Cache hits come from the top-level `usage.cached_tokens` and appear on the **Prompt Cache** tab.
+
+**Thinking.** K3 models take only `reasoning_effort` (low, high or max; medium becomes high) and cannot switch thinking off, so nothing is sent when the client disables it. K2.6 uses `thinking: { "type": "enabled" }` or `"disabled"`; K2.7 code models and `kimi-for-coding-highspeed` cannot switch it off. K3 models have the same `reasoning_content` limitation as DeepSeek (an empty placeholder on earlier assistant messages).
+
 ### Credential storage and import
 
 The default store is:
@@ -412,7 +438,7 @@ Main endpoints:
 | `GET /`, `GET /login` | Local page: **Login** tab (accounts) and **Settings** tab (CLI and feature configuration); `/#settings` opens Settings directly |
 | `GET /api/auth/status` | Nonce-protected credential / CLI / Statusline / Online Summary / service / Project Code Memory status; never returns tokens |
 | `GET /api/auth/cache-stats` | Nonce-protected in-memory prompt cache statistics (per-model totals and recent requests) for the **Prompt Cache** tab; no request content |
-| `POST /api/auth/zai/configure` | Nonce-protected Z.ai key update: `{ "provider": "zai" or "zai-coding-cn", "apiKey": "..." }` or `{ "provider": ..., "remove": true }` |
+| `POST /api/auth/provider-key/configure` | Nonce-protected API key update for Z.ai, DeepSeek, Kimi and Moonshot: `{ "provider": "zai", "zai-coding-cn", "deepseek", "kimi-coding", "moonshotai" or "moonshotai-cn", "apiKey": "..." }` or `{ "provider": ..., "remove": true }` |
 | `POST /api/auth/chatgpt/start` | Starts ChatGPT device authorization; the page sends `{}` |
 | `POST /api/auth/copilot/start` | Starts Copilot device authorization; the page sends `{}` |
 | `GET /api/auth/flow/<id>` | Device-flow status snapshot |
@@ -487,7 +513,7 @@ Online Summary keeps large tool outputs from filling your main model's context. 
 
 Up to 20 excerpts of up to 40 lines are included, without repeating overlapping lines, within half of the original size (4,000 to 12,000 characters). Excerpts that do not fit are listed by line range and reason so the main model can jump straight to them.
 
-**Summary model.** By default the proxy picks the newest Luna model (for example `gpt-6-luna`, which needs ChatGPT login or `OPENAI_API_KEY`) and falls back to the newest Haiku model (Copilot). The detection is cached until the proxy restarts. You can choose another GPT, Copilot Claude, or Z.ai model (when a Z.ai key is saved) on the **Settings** tab; a chosen model is tried first and falls back to Luna, then Haiku, if it fails. Each summary has a 30-second timeout. Outputs over 1 MiB are sent to the model as their first and last ~512 KiB with the omitted line range noted. If every model fails, the original output is kept.
+**Summary model.** By default the proxy picks the newest Luna model (for example `gpt-6-luna`, which needs ChatGPT login or `OPENAI_API_KEY`) and falls back to the newest Haiku model (Copilot). The detection is cached until the proxy restarts. You can choose another GPT, Copilot Claude, Z.ai, DeepSeek, Kimi or Moonshot model (when that key is saved) on the **Settings** tab; a chosen model is tried first and falls back to Luna, then Haiku, if it fails. Each summary has a 30-second timeout. Outputs over 1 MiB are sent to the model as their first and last ~512 KiB with the omitted line range noted. If every model fails, the original output is kept.
 
 GPT and Claude summaries and background completions use the same Pi dispatcher as generation, with replay disabled (`remember: false`) and agent initiation (`agent: true`, setting Copilot's `X-Initiator: agent`). This is a single model request per attempt, not a second agent loop; existing model selection, prompts, settings, and fallback controls are unchanged.
 
@@ -544,6 +570,9 @@ Pass these variables to the **proxy process**, not just to another terminal runn
 | `OPENAI_API_KEY` | Uses an OpenAI API key instead of stored ChatGPT credentials; never persisted |
 | `NVIDIA_API_KEY` | Overrides the saved NVIDIA Build key; the environment value is never persisted |
 | `ZAI_API_KEY` / `ZAI_CODING_CN_API_KEY` | Override the saved Z.ai global / Z.ai Coding CN key; the environment value is never persisted |
+| `DEEPSEEK_API_KEY` | Overrides the saved DeepSeek key; the environment value is never persisted |
+| `KIMI_API_KEY` | Overrides the saved Kimi For Coding key; the environment value is never persisted |
+| `MOONSHOT_API_KEY` / `MOONSHOT_CN_API_KEY` | Override the saved Moonshot AI global / Moonshot AI CN key (the CN name is gateway-specific); never persisted |
 | `OPENAI_BASE_URL` | Base URL for `/models` and `/responses` in API-key mode; defaults to `https://api.openai.com/v1` and does not replace official Codex / ChatGPT OAuth endpoints |
 | `PI_AUTH_FILE` | Explicit read-only import source at startup; an existing destination is never overwritten |
 | `CLAUDE_CONFIG_DIR` | Actual CLI settings root; private backups, Statusline generations, and service state/logs live under its `claude-proxy/` directory; defaults to `~/.claude` |

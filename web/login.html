@@ -155,6 +155,58 @@
       <p class="hint">Only one key is kept; saving replaces it. The key is checked on the first model request, not when saved.</p>
       <p id="zai-coding-cn-result" class="status" role="status" aria-live="polite"></p>
     </section>
+
+    <section class="card" aria-labelledby="deepseek-heading">
+      <h2 id="deepseek-heading">DeepSeek</h2>
+      <p id="deepseek-status" class="status" role="status" aria-live="polite">Loading DeepSeek status…</p>
+      <label for="deepseek-api-key">DeepSeek API key (api.deepseek.com)</label>
+      <input id="deepseek-api-key" type="password" autocomplete="off" spellcheck="false" disabled>
+      <div class="row">
+        <button id="deepseek-save" type="button" disabled>Save API key</button>
+        <button id="deepseek-remove" type="button" class="secondary" disabled hidden>Remove saved key</button>
+      </div>
+      <p class="hint">Only one key is kept; saving replaces it. The key is checked on the first model request, not when saved.</p>
+      <p id="deepseek-result" class="status" role="status" aria-live="polite"></p>
+    </section>
+
+    <section class="card" aria-labelledby="kimi-coding-heading">
+      <h2 id="kimi-coding-heading">Kimi For Coding</h2>
+      <p id="kimi-coding-status" class="status" role="status" aria-live="polite">Loading Kimi For Coding status…</p>
+      <label for="kimi-coding-api-key">Kimi Code API key (api.kimi.com/coding)</label>
+      <input id="kimi-coding-api-key" type="password" autocomplete="off" spellcheck="false" disabled>
+      <div class="row">
+        <button id="kimi-coding-save" type="button" disabled>Save API key</button>
+        <button id="kimi-coding-remove" type="button" class="secondary" disabled hidden>Remove saved key</button>
+      </div>
+      <p class="hint">Only one key is kept; saving replaces it. The key is checked on the first model request, not when saved. Kimi Code sign-in (OAuth) is not supported here.</p>
+      <p id="kimi-coding-result" class="status" role="status" aria-live="polite"></p>
+    </section>
+
+    <section class="card" aria-labelledby="moonshotai-heading">
+      <h2 id="moonshotai-heading">Moonshot AI (global)</h2>
+      <p id="moonshotai-status" class="status" role="status" aria-live="polite">Loading Moonshot AI status…</p>
+      <label for="moonshotai-api-key">Moonshot AI API key (api.moonshot.ai)</label>
+      <input id="moonshotai-api-key" type="password" autocomplete="off" spellcheck="false" disabled>
+      <div class="row">
+        <button id="moonshotai-save" type="button" disabled>Save API key</button>
+        <button id="moonshotai-remove" type="button" class="secondary" disabled hidden>Remove saved key</button>
+      </div>
+      <p class="hint">Only one key is kept; saving replaces it. The key is checked on the first model request, not when saved.</p>
+      <p id="moonshotai-result" class="status" role="status" aria-live="polite"></p>
+    </section>
+
+    <section class="card" aria-labelledby="moonshotai-cn-heading">
+      <h2 id="moonshotai-cn-heading">Moonshot AI CN</h2>
+      <p id="moonshotai-cn-status" class="status" role="status" aria-live="polite">Loading Moonshot AI CN status…</p>
+      <label for="moonshotai-cn-api-key">Moonshot AI API key (api.moonshot.cn)</label>
+      <input id="moonshotai-cn-api-key" type="password" autocomplete="off" spellcheck="false" disabled>
+      <div class="row">
+        <button id="moonshotai-cn-save" type="button" disabled>Save API key</button>
+        <button id="moonshotai-cn-remove" type="button" class="secondary" disabled hidden>Remove saved key</button>
+      </div>
+      <p class="hint">Only one key is kept; saving replaces it. The key is checked on the first model request, not when saved.</p>
+      <p id="moonshotai-cn-result" class="status" role="status" aria-live="polite"></p>
+    </section>
     </div>
 
     <div id="panel-settings" role="tabpanel" aria-labelledby="tab-settings" hidden>
@@ -327,7 +379,7 @@
       const copilot = status.copilot || {};
       setMessage(document.getElementById("copilot-status"), copilot.configured ? "GitHub Copilot is configured." : "GitHub Copilot is not configured yet.", copilot.configured ? "success" : "");
       renderNvidiaStatus(status.nvidia);
-      for (const provider of zaiProviders) renderZaiStatus(provider, status[provider]);
+      for (const provider of keyProviders) renderKeyProviderStatus(provider, status[provider]);
       document.getElementById("storage-path").textContent = `Credential directory: ${String(status.storagePath || "managed by the local service")}`;
     }
 
@@ -371,14 +423,16 @@
       }
     }
 
-    // One script for both Z.ai cards; element ids are prefixed with the provider name.
-    const zaiProviders = ["zai", "zai-coding-cn"];
-    const zaiNames = { "zai": { name: "Z.ai", env: "ZAI_API_KEY" }, "zai-coding-cn": { name: "Z.ai Coding CN", env: "ZAI_CODING_CN_API_KEY" } };
-    const zaiState = { "zai": { status: undefined, busy: false }, "zai-coding-cn": { status: undefined, busy: false } };
-    function renderZaiStatus(provider, status) {
-      const state = zaiState[provider];
+    // One script for the API-key cards (Z.ai, DeepSeek, Kimi, Moonshot); element ids are prefixed with the provider name.
+    const keyProviders = ["zai", "zai-coding-cn", "deepseek", "kimi-coding", "moonshotai", "moonshotai-cn"];
+    const keyProviderNames = { "zai": { name: "Z.ai", env: "ZAI_API_KEY" }, "zai-coding-cn": { name: "Z.ai Coding CN", env: "ZAI_CODING_CN_API_KEY" },
+      "deepseek": { name: "DeepSeek", env: "DEEPSEEK_API_KEY" }, "kimi-coding": { name: "Kimi For Coding", env: "KIMI_API_KEY" },
+      "moonshotai": { name: "Moonshot AI", env: "MOONSHOT_API_KEY" }, "moonshotai-cn": { name: "Moonshot AI CN", env: "MOONSHOT_CN_API_KEY" } };
+    const keyProviderState = Object.fromEntries(keyProviders.map((provider) => [provider, { status: undefined, busy: false }]));
+    function renderKeyProviderStatus(provider, status) {
+      const state = keyProviderState[provider];
       state.status = status;
-      const { name, env } = zaiNames[provider];
+      const { name, env } = keyProviderNames[provider];
       const input = document.getElementById(`${provider}-api-key`);
       const remove = document.getElementById(`${provider}-remove`);
       const supported = typeof status?.suffix === "string";
@@ -392,24 +446,24 @@
           : status.configured ? `${name} is configured (saved key ••••${status.suffix}).` : `No ${name} key is saved.`, status?.configured ? "success" : "");
     }
 
-    async function saveZaiKey(provider, remove) {
-      const state = zaiState[provider];
+    async function saveProviderKey(provider, remove) {
+      const state = keyProviderState[provider];
       const input = document.getElementById(`${provider}-api-key`);
       if (input.disabled || (remove && !state.status?.configured)) return;
       const result = document.getElementById(`${provider}-result`);
       const apiKey = remove ? "" : input.value.trim();
-      if (!remove && !apiKey) { setMessage(result, `Enter a ${zaiNames[provider].name} API key.`, "error"); return; }
+      if (!remove && !apiKey) { setMessage(result, `Enter a ${keyProviderNames[provider].name} API key.`, "error"); return; }
       state.busy = true;
       if (!remove) input.value = "";
-      renderZaiStatus(provider, state.status);
+      renderKeyProviderStatus(provider, state.status);
       setMessage(result, remove ? "Removing the saved key…" : "Saving the key…");
       try {
         const body = remove ? { provider, remove: true } : { provider, apiKey };
-        const response = await apiRequest("/api/auth/zai/configure", { method: "POST", body: JSON.stringify(body), timeoutMs: 15000 });
+        const response = await apiRequest("/api/auth/provider-key/configure", { method: "POST", body: JSON.stringify(body), timeoutMs: 15000 });
         setMessage(result, remove ? (response.changed ? "Saved key removed." : "No saved key to remove.")
           : "Key saved. Start a new Claude Code session if /model still shows the old list.", "success");
       } catch (error) {
-        setMessage(result, error.httpStatus ? error.message : `Unable to update the ${zaiNames[provider].name} key. Please try again.`, "error");
+        setMessage(result, error.httpStatus ? error.message : `Unable to update the ${keyProviderNames[provider].name} key. Please try again.`, "error");
       } finally {
         state.busy = false;
         await refreshStatus();
@@ -731,7 +785,7 @@
           setMessage(document.getElementById(id), "Unable to load status. Make sure the local service is running, then try again.", "error");
         }
         renderNvidiaStatus(undefined);
-        for (const provider of zaiProviders) renderZaiStatus(provider, undefined);
+        for (const provider of keyProviders) renderKeyProviderStatus(provider, undefined);
         document.getElementById("storage-path").textContent = "Credential directory: temporarily unavailable";
         document.getElementById("macos-service-configure").disabled = true;
         setMessage(document.getElementById("macos-service-status"), "Unable to load macOS service status. Configuration is disabled.", "error");
@@ -888,9 +942,9 @@
 
     document.getElementById("nvidia-save").addEventListener("click", () => saveNvidiaKey(false));
     document.getElementById("nvidia-remove").addEventListener("click", () => saveNvidiaKey(true));
-    for (const provider of zaiProviders) {
-      document.getElementById(`${provider}-save`).addEventListener("click", () => saveZaiKey(provider, false));
-      document.getElementById(`${provider}-remove`).addEventListener("click", () => saveZaiKey(provider, true));
+    for (const provider of keyProviders) {
+      document.getElementById(`${provider}-save`).addEventListener("click", () => saveProviderKey(provider, false));
+      document.getElementById(`${provider}-remove`).addEventListener("click", () => saveProviderKey(provider, true));
     }
     document.getElementById("cli-configure").addEventListener("click", () => configureSetup("cli", "/api/auth/claude/configure"));
     document.getElementById("hud-install").addEventListener("change", installHud);

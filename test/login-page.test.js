@@ -78,7 +78,7 @@ test("Z.ai cards save and remove each endpoint's key independently", async () =>
     "zai-coding-cn": { configured: false, environmentOverride: true, suffix: "" } };
   const page = pageHarness(null, { status: () => ({ ...saved }),
     configure: (url, options) => {
-      assert.ok(url.endsWith("/zai/configure"));
+      assert.ok(url.endsWith("/provider-key/configure"));
       const body = JSON.parse(options.body);
       saved[body.provider] = body.remove ? { configured: false, environmentOverride: false, suffix: "" }
         : { configured: true, environmentOverride: false, suffix: body.apiKey.slice(-4) };
@@ -100,6 +100,25 @@ test("Z.ai cards save and remove each endpoint's key independently", async () =>
   await page.element("zai-remove").listeners.click();
   assert.deepEqual(postBodies().at(-1), { provider: "zai", remove: true });
   assert.equal(page.element("zai-status").textContent, "No Z.ai key is saved.");
+
+  // The DeepSeek card uses the same script with its own provider name.
+  assert.equal(page.element("deepseek-status").textContent, "DeepSeek status is unavailable.");
+  saved.deepseek = { configured: false, environmentOverride: false, suffix: "" };
+  await page.refresh();
+  page.element("deepseek-api-key").value = "sk-fixture-ds-page";
+  await page.element("deepseek-save").listeners.click();
+  assert.deepEqual(postBodies().at(-1), { provider: "deepseek", apiKey: "sk-fixture-ds-page" });
+  assert.equal(page.element("deepseek-status").textContent, "DeepSeek is configured (saved key ••••page).");
+
+  // Kimi and Moonshot cards share the script too; each reports its own environment variable.
+  saved["moonshotai-cn"] = { configured: true, environmentOverride: true, suffix: "" };
+  saved["kimi-coding"] = { configured: false, environmentOverride: false, suffix: "" };
+  await page.refresh();
+  assert.equal(page.element("moonshotai-cn-status").textContent, "MOONSHOT_CN_API_KEY is set in the proxy environment and takes precedence.");
+  page.element("kimi-coding-api-key").value = "sk-fixture-kimi-page";
+  await page.element("kimi-coding-save").listeners.click();
+  assert.deepEqual(postBodies().at(-1), { provider: "kimi-coding", apiKey: "sk-fixture-kimi-page" });
+  assert.equal(page.element("kimi-coding-status").textContent, "Kimi For Coding is configured (saved key ••••page).");
 });
 
 test("NVIDIA card keeps one key: saving replaces it and remove clears it", async () => {

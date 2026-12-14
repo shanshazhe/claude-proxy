@@ -167,7 +167,7 @@ test("Z.ai keys are saved per endpoint after a format check, never returned, and
   const { api, page, store } = await fixture(t, { env: {}, onCredentialsChanged: (provider) => changes.push(provider),
     fetchImpl: () => assert.fail("Z.ai keys are not validated online") });
   for (const provider of ["zai", "zai-coding-cn"]) assert.ok(page.text.includes(`id="${provider}-api-key" type="password"`));
-  const route = "/api/auth/zai/configure";
+  const route = "/api/auth/provider-key/configure";
   const post = (body, headers) => api(route, { method: "POST", body: JSON.stringify(body), headers });
   const secret = "fixture-zai.global-key";
   assert.equal((await post({ provider: "zai", apiKey: secret }, { Origin: "https://evil.example" })).status, 403);
@@ -190,12 +190,46 @@ test("Z.ai keys are saved per endpoint after a format check, never returned, and
   assert.deepEqual(changes, ["zai", "zai-coding-cn", "zai"]);
 });
 
+test("the DeepSeek key uses the same provider-key route and honors DEEPSEEK_API_KEY", async (t) => {
+  const changes = [];
+  const { api, page, store } = await fixture(t, { env: {}, onCredentialsChanged: (provider) => changes.push(provider) });
+  assert.ok(page.text.includes('id="deepseek-api-key" type="password"'));
+  const post = (body) => api("/api/auth/provider-key/configure", { method: "POST", body: JSON.stringify(body) });
+  assert.equal((await post({ provider: "deepseek", apiKey: "sk-fixture-deepseek-1234" })).status, 200);
+  const status = await api("/api/auth/status");
+  assert.deepEqual(JSON.parse(status.text).deepseek, { configured: true, environmentOverride: false, suffix: "1234" });
+  assert.ok(!status.text.includes("sk-fixture-deepseek-1234"));
+  assert.equal(store.readAuth().deepseek.key, "sk-fixture-deepseek-1234");
+  assert.equal(JSON.parse((await post({ provider: "deepseek", remove: true })).text).changed, true);
+  assert.deepEqual(changes, ["deepseek", "deepseek"]);
+
+  const overridden = await fixture(t, { env: { DEEPSEEK_API_KEY: "sk-fixture-env" } });
+  assert.deepEqual(JSON.parse((await overridden.api("/api/auth/status")).text).deepseek, { configured: true, environmentOverride: true, suffix: "" });
+  const blocked = await overridden.api("/api/auth/provider-key/configure", { method: "POST", body: '{"provider":"deepseek","remove":true}' });
+  assert.equal(blocked.status, 409);
+  assert.match(JSON.parse(blocked.text).error, /DEEPSEEK_API_KEY/);
+});
+
+test("Kimi and Moonshot keys are saved per provider; the Moonshot environment keys are separate", async (t) => {
+  const { api, page, store } = await fixture(t, { env: { MOONSHOT_CN_API_KEY: "sk-fixture-cn-env" } });
+  for (const provider of ["kimi-coding", "moonshotai", "moonshotai-cn"]) assert.ok(page.text.includes(`id="${provider}-api-key" type="password"`));
+  const post = (body) => api("/api/auth/provider-key/configure", { method: "POST", body: JSON.stringify(body) });
+  assert.equal((await post({ provider: "kimi-coding", apiKey: "sk-fixture-kimi-1111" })).status, 200);
+  assert.equal((await post({ provider: "moonshotai", apiKey: "sk-fixture-moon-2222" })).status, 200);
+  assert.equal((await post({ provider: "moonshotai-cn", apiKey: "sk-fixture-moon-cn" })).status, 409, "the CN environment key wins");
+  const status = JSON.parse((await api("/api/auth/status")).text);
+  assert.deepEqual(status["kimi-coding"], { configured: true, environmentOverride: false, suffix: "1111" });
+  assert.deepEqual(status.moonshotai, { configured: true, environmentOverride: false, suffix: "2222" });
+  assert.deepEqual(status["moonshotai-cn"], { configured: true, environmentOverride: true, suffix: "" });
+  assert.equal(store.readAuth()["moonshotai-cn"], undefined);
+});
+
 test("a Z.ai environment key makes only that endpoint's controls read-only", async (t) => {
   const { api, store } = await fixture(t, { env: { ZAI_CODING_CN_API_KEY: "fixture-env-cn-key" } });
   const parsed = JSON.parse((await api("/api/auth/status")).text);
   assert.deepEqual(parsed["zai-coding-cn"], { configured: true, environmentOverride: true, suffix: "" });
   assert.deepEqual(parsed.zai, { configured: false, environmentOverride: false, suffix: "" });
-  const post = (body) => api("/api/auth/zai/configure", { method: "POST", body: JSON.stringify(body) });
+  const post = (body) => api("/api/auth/provider-key/configure", { method: "POST", body: JSON.stringify(body) });
   const blocked = await post({ provider: "zai-coding-cn", remove: true });
   assert.equal(blocked.status, 409);
   assert.match(JSON.parse(blocked.text).error, /ZAI_CODING_CN_API_KEY/);

@@ -7,13 +7,13 @@ const { toGatewayModels } = require("../lib/model-routing");
 const { requestPiModel } = require("../lib/pi-model");
 const { getModelCapabilities } = require("../lib/pi-capabilities");
 const { getGatewayModel, loadPiModels } = require("../lib/pi-registry");
-const { zaiChatModels } = require("../lib/pi-zai");
+const { keyProviderChatModels } = require("../lib/pi-key-provider");
 const { chatSse, payloadOf } = require("./helpers/pi-fixture");
 
 const endpoints = { "zai": "https://api.z.ai/api/coding/paas/v4", "zai-coding-cn": "https://open.bigmodel.cn/api/coding/paas/v4" };
 
 async function route(provider, id) {
-  const row = zaiChatModels(await loadPiModels(), provider).find((model) => model.upstream_id === id);
+  const row = keyProviderChatModels(await loadPiModels(), provider).find((model) => model.upstream_id === id);
   assert.ok(row, `${provider}/${id} is in Pi's bundled catalog`);
   return row;
 }
@@ -36,7 +36,7 @@ async function send(provider, id, body = {}, { usage, env = {}, apiKey = "fixtur
 test("Z.ai catalog rows come from Pi with provider-qualified IDs for both endpoints", async () => {
   const registry = await loadPiModels();
   for (const provider of ["zai", "zai-coding-cn"]) {
-    const rows = zaiChatModels(registry, provider);
+    const rows = keyProviderChatModels(registry, provider);
     assert.ok(rows.length > 0);
     for (const row of rows) {
       assert.equal(row.id, `${provider}/${row.upstream_id}`);
@@ -45,7 +45,7 @@ test("Z.ai catalog rows come from Pi with provider-qualified IDs for both endpoi
       assert.ok(Number.isSafeInteger(row.context_window) && row.context_window > 0);
     }
   }
-  assert.deepEqual(zaiChatModels(registry, "nvidia"), []);
+  assert.deepEqual(keyProviderChatModels(registry, "nvidia"), []);
 });
 
 test("each endpoint sends its own base URL, key and the vendor model name", async () => {
@@ -114,4 +114,87 @@ test("discovery lists Z.ai models only for configured endpoints and routes them 
   assert.equal(advertised.display_name, "zai-coding-cn/glm-5.3");
   assert.equal(getGatewayModel(advertised.id).owned_by, "zai-coding-cn");
   assert.deepEqual(getModelCapabilities(advertised.id), { count: "estimate", search: "web-access" });
+});
+
+test("DeepSeek sends its base URL and key, and relies on automatic caching even with PI_CACHE_RETENTION=long", async () => {
+  const previous = process.env.PI_CACHE_RETENTION;
+  process.env.PI_CACHE_RETENTION = "long";
+  try {
+    const { calls, response } = await send("deepseek", "deepseek-v4-pro", {}, { apiKey: " sk-fixture-deepseek ", env: { PI_CACHE_RETENTION: "long" } });
+    assert.equal(calls[0].url, "https://api.deepseek.com/chat/completions");
+    assert.equal(calls[0].headers.get("authorization"), "Bearer sk-fixture-deepseek");
+    assert.equal(calls[0].payload.model, "deepseek-v4-pro");
+    for (const field of ["prompt_cache_key", "prompt_cache_retention"]) assert.equal(field in calls[0].payload, false, field);
+    assert.equal(JSON.stringify(calls[0].payload).includes("cache_control"), false);
+    assert.equal(response.content[0].text, "OK");
+  } finally {
+    if (previous === undefined) delete process.env.PI_CACHE_RETENTION;
+    else process.env.PI_CACHE_RETENTION = previous;
+  }
+});
+
+test("DeepSeek cache hits come from prompt_cache_hit_tokens", async () => {
+  const { stats, response } = await send("deepseek", "deepseek-flash", {},
+    { usage: { prompt_tokens: 400, completion_tokens: 5, prompt_cache_hit_tokens: 320, prompt_cache_miss_tokens: 80 } });
+  assert.deepEqual({ ...stats[0], prefix_id: undefined }, { model: "deepseek/deepseek-flash", auth_kind: "deepseek", prefix_id: undefined,
+    total_input_tokens: 400, cache_read_input_tokens: 320, cache_creation_input_tokens: 0, uncached_input_tokens: 80, cache_hit_percent: 80 });
+  assert.equal(response.usage.cache_read_input_tokens, 320);
+});
+
+test("DeepSeek thinking: enabled sends a supported effort; disabled or absent turns it off", async () => {
+  const enabled = await send("deepseek", "deepseek-v4-pro", { thinking: { type: "enabled", budget_tokens: 2048 } });
+  assert.deepEqual(enabled.calls[0].payload.thinking, { type: "enabled" });
+  assert.equal(enabled.calls[0].payload.reasoning_effort, "high", "v4-pro supports only high and max, so medium is raised");
+  for (const body of [{}, { thinking: { type: "disabled" } }]) {
+    const { calls } = await send("deepseek", "deepseek-v4-pro", body);
+    assert.deepEqual(calls[0].payload.thinking, { type: "disabled" });
+    assert.equal("reasoning_effort" in calls[0].payload, false);
+  }
+});
+
+// Known limitation (not fixed by choice): earlier reasoning is not replayed, so Pi fills the
+// reasoning_content DeepSeek requires on assistant history with an empty string.
+test("DeepSeek assistant history carries an empty reasoning_content placeholder", async () => {
+  const { calls } = await send("deepseek", "deepseek-v4-pro", { thinking: { type: "enabled", budget_tokens: 2048 },
+    messages: [{ role: "user", content: "Hello" }, { role: "assistant", content: [{ type: "thinking", thinking: "earlier reasoning", signature: "" },
+      { type: "text", text: "Hi" }] }, { role: "user", content: "More" }] });
+  const assistant = calls[0].payload.messages.find((message) => message.role === "assistant");
+  assert.equal(assistant.content, "Hi");
+  assert.equal(assistant.reasoning_content, "");
+});
+
+test("Kimi For Coding and both Moonshot endpoints send their own base URL, key and vendor model name", async () => {
+  const cases = [["kimi-coding", "k3", "https://api.kimi.com/coding/v1"], ["moonshotai", "kimi-k3", "https://api.moonshot.ai/v1"],
+    ["moonshotai-cn", "kimi-k3", "https://api.moonshot.cn/v1"]];
+  for (const [provider, id, base] of cases) {
+    const { calls } = await send(provider, id, {}, { apiKey: `sk-${provider}` });
+    assert.equal(calls[0].url, `${base}/chat/completions`);
+    assert.equal(calls[0].headers.get("authorization"), `Bearer sk-${provider}`);
+    assert.equal(calls[0].payload.model, id);
+    for (const field of ["prompt_cache_key", "prompt_cache_retention"]) assert.equal(field in calls[0].payload, false, `${provider} ${field}`);
+  }
+});
+
+test("Kimi cache hits come from the top-level usage.cached_tokens", async () => {
+  const { stats, response } = await send("kimi-coding", "k3", {}, { usage: { prompt_tokens: 100, completion_tokens: 1, cached_tokens: 60 } });
+  assert.equal(stats[0].auth_kind, "kimi-coding");
+  assert.equal(stats[0].cache_read_input_tokens, 60);
+  assert.equal(stats[0].cache_hit_percent, 60);
+  assert.equal(response.usage.cache_read_input_tokens, 60);
+});
+
+test("Kimi thinking follows each model family's format", async () => {
+  const enabled = { thinking: { type: "enabled", budget_tokens: 2048 } };
+  const wire = async (provider, id, body) => {
+    const { payload } = (await send(provider, id, body)).calls[0];
+    return { thinking: payload.thinking, reasoning_effort: payload.reasoning_effort };
+  };
+  // K3: OpenAI-style effort only (medium is raised to high); thinking cannot be switched off, so nothing is sent.
+  assert.deepEqual(await wire("kimi-coding", "k3", enabled), { thinking: undefined, reasoning_effort: "high" });
+  assert.deepEqual(await wire("kimi-coding", "k3", {}), { thinking: undefined, reasoning_effort: undefined });
+  // K2.6: DeepSeek-style thinking switch without an effort.
+  assert.deepEqual(await wire("moonshotai", "kimi-k2.6", enabled), { thinking: { type: "enabled" }, reasoning_effort: undefined });
+  assert.deepEqual(await wire("moonshotai", "kimi-k2.6", {}), { thinking: { type: "disabled" }, reasoning_effort: undefined });
+  // K2.7 code cannot turn thinking off, so no switch is sent without an effort.
+  assert.deepEqual(await wire("moonshotai-cn", "kimi-k2.7-code", {}), { thinking: undefined, reasoning_effort: undefined });
 });

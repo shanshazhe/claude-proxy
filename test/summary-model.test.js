@@ -142,8 +142,9 @@ test("default model and selectable list come from the catalog without failing th
   assert.deepEqual(await broken.listModels(), []);
 });
 
-test("Z.ai models can be chosen and called for summaries; NVIDIA Chat Completions models cannot", async () => {
+test("Z.ai and DeepSeek models can be chosen and called for summaries; NVIDIA Chat Completions models cannot", async () => {
   const rows = [{ id: "zai-coding-cn/glm-5.3", api: "openai-completions", owned_by: "zai-coding-cn" },
+    { id: "deepseek/deepseek-flash", api: "openai-completions", owned_by: "deepseek" },
     { id: "z-ai/glm5", api: "openai-completions", owned_by: "nvidia" }, { id: "claude-haiku-5.5", api: "anthropic-messages" }];
   const tried = [];
   const model = createSummaryModel({ getAvailableModels: async () => ({ object: "list", data: rows }),
@@ -153,7 +154,7 @@ test("Z.ai models can be chosen and called for summaries; NVIDIA Chat Completion
       assert.equal(route.owned_by, "zai-coding-cn");
       return { content: [{ type: "text", text: reply }] };
     } });
-  assert.deepEqual(await model.listModels(), ["claude-haiku-5.5", "zai-coding-cn/glm-5.3"]);
+  assert.deepEqual(await model.listModels(), ["claude-haiku-5.5", "deepseek/deepseek-flash", "zai-coding-cn/glm-5.3"]);
   assert.equal((await model.summarize("a\nb", null)).model, "zai-coding-cn/glm-5.3");
   assert.deepEqual(tried, ["zai-coding-cn/glm-5.3"]);
 });
