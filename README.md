@@ -138,9 +138,9 @@ Do not put real keys in the repository, screenshots, or shared command history. 
 
 ### NVIDIA Build API key
 
-On `/login`, use **NVIDIA Build → Add API key**. The proxy validates each key with NVIDIA, stores it locally (not in Claude settings), and refreshes its model catalog without a restart. The page lists saved keys by their last four characters in priority order: click × to remove a key or drag it onto another key to swap their positions. `NVIDIA_API_KEY` takes precedence over saved keys and disables editing from the page.
+On `/login`, use **NVIDIA Build → Add API key**. The proxy validates the key with NVIDIA, stores it locally (not in Claude settings), and refreshes its model catalog without a restart. Only one key is kept: saving a new key replaces the saved one, and **Remove saved key** deletes it. The page shows the saved key by its last four characters. `NVIDIA_API_KEY` takes precedence over the saved key and disables editing from the page.
 
-New NVIDIA inference requests cycle through saved keys in the stored order, restarting from the first when the list changes. Model discovery uses the first saved key. NVIDIA inference requests share one paced send schedule (default `NVIDIA_GLOBAL_RPM=100`, `NVIDIA_GLOBAL_BURST=1`). Set the RPM no higher than your provider quota; `0` disables local pacing. An upstream error terminates only that request and returns the error unchanged (e.g. HTTP 429 for JSON, `rate_limit_error` on an open SSE stream); no retry, model switch or cooldown is triggered. Only a `429` (rate limit) or `401`/`403` (key rejected) moves the key that failed to the end of the saved list so the next request starts from the first key; other 4xx responses (for example 400 for a malformed or rejected request, or a context-length error) leave the key order untouched. A context-length error is not treated as a key failure.
+All NVIDIA inference requests and model discovery use the saved key. NVIDIA inference requests share one paced send schedule (default `NVIDIA_GLOBAL_RPM=100`, `NVIDIA_GLOBAL_BURST=1`). Set the RPM no higher than your provider quota; `0` disables local pacing. An upstream error terminates only that request and returns the error unchanged (e.g. HTTP 429 for JSON, `rate_limit_error` on an open SSE stream); no retry, model switch or cooldown is triggered, and the saved key is never changed by upstream responses.
 
 The gateway merges NVIDIA Build chat models into `/v1/models`. Start a new Claude Code session if `/model` still shows the old catalog. Examples: `anthropic/z-ai/glm-5.3-flash` and `anthropic/nvidia/nemotron-3.5-super-vl-120b-a12b`.
 
@@ -521,7 +521,7 @@ Pass these variables to the **proxy process**, not just to another terminal runn
 | Variable | Behavior |
 | --- | --- |
 | `OPENAI_API_KEY` | Uses an OpenAI API key instead of stored ChatGPT credentials; never persisted |
-| `NVIDIA_API_KEY` | Overrides a saved NVIDIA Build key; the environment value is never persisted |
+| `NVIDIA_API_KEY` | Overrides the saved NVIDIA Build key; the environment value is never persisted |
 | `OPENAI_BASE_URL` | Base URL for `/models` and `/responses` in API-key mode; defaults to `https://api.openai.com/v1` and does not replace official Codex / ChatGPT OAuth endpoints |
 | `PI_AUTH_FILE` | Explicit read-only import source at startup; an existing destination is never overwritten |
 | `CLAUDE_CONFIG_DIR` | Actual CLI settings root; private backups, Statusline generations, and service state/logs live under its `claude-proxy/` directory; defaults to `~/.claude` |
