@@ -59,6 +59,18 @@ test("Login and Settings tabs toggle their panels", () => {
   assert.equal(page.element("panel-settings").hidden, true);
 });
 
+test("Prompt Cache tab shows the last 7 days of savings as text", async () => {
+  const page = pageHarness(null, { requestImpl: async (url) => url.endsWith("/api/auth/savings-stats")
+    ? { ok: true, json: async () => ({ days: [{ date: "<i>2026-12-15</i>", requests: 3, totalInputTokens: 1000, cacheReadInputTokens: 750,
+      cacheCreationInputTokens: 0, summarizedResults: 2, packedResults: 4, avoidedBytes: 4000, supersededReadBytes: 800 }],
+      totals: { requests: 3, totalInputTokens: 1000, cacheReadInputTokens: 750, summarizedResults: 2, avoidedBytes: 4000, supersededReadBytes: 800 } }) }
+    : { ok: true, json: async () => ({ models: [], recent: [] }) } });
+  page.element("tab-cache").listeners.click();
+  await new Promise((resolve) => setImmediate(resolve));
+  const [row] = page.element("savings-days").children;
+  assert.deepEqual(row.children.map((cell) => cell.textContent), ["<i>2026-12-15</i>", "3", "1,000", "75%", "2", "1,000", "200"]);
+  assert.match(page.element("savings-summary").textContent, /≈1,000 tokens avoided by 2 summaries · cache hit 75%/);
+});
 test("Prompt Cache tab loads stats and renders rows as text", async () => {
   const page = pageHarness(null, { requestImpl: async (url) => url.endsWith("/api/auth/cache-stats")
     ? { ok: true, json: async () => ({ models: [{ model: "<b>m1</b>", authKind: "nvidia", requests: 2, totalInputTokens: 400,

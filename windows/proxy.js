@@ -10,7 +10,7 @@ const { withClientSafeguardResults } = require("../lib/mock-safeguards");
 const { selectModel, catalogModelId, toGatewayModels } = require("../lib/model-routing");
 const { createModelDiscovery } = require("../lib/model-discovery");
 const { parseWebSearchRequest, runWebSearch, toAnthropicMessage, toAnthropicEvents } = require("../lib/web-search");
-const { createOnlineSummary, createSummarySettings } = require("../lib/online-summary");
+const { createOnlineSummary, createSummarySettings, measureSupersededReads } = require("../lib/online-summary");
 const { createSummaryModel, DEFAULT_PROMPT: DEFAULT_SUMMARY_PROMPT } = require("../lib/summary-model");
 const { defaultStore: credentialStore } = require("../lib/credential-store");
 const { createAuthRouter } = require("../lib/auth-server");
@@ -24,6 +24,7 @@ const { createWebAccessBackend, isLocalWebSearchRequest } = require("../lib/web-
 const { createProjectMemoryGateway } = require("../lib/project-memory-gateway");
 const { createProjectMemoryMaintainer } = require("../lib/project-memory-maintainer");
 const { createCacheStats } = require("../lib/cache-stats");
+const { createSavingsStats } = require("../lib/savings-stats");
 const { createRequestSnapshots } = require("../lib/request-snapshots");
 
 const PORT = 8082;
@@ -616,15 +617,19 @@ const claudeSetup = createClaudeSetup({ store: credentialStore, getGptModels, la
 const webAccess = createWebAccessBackend({ configRoot: getClaudeConfigRoot() });
 // 缓存统计既写日志，也保留在内存里供本地页面的 Prompt Cache 标签查看。
 const cacheStats = createCacheStats();
+// 按天累计的节省统计落盘保留 7 天，供 Prompt Cache 标签判断摘要阈值。
+const savingsStats = createSavingsStats({ onError: (error) => logWarn("savings", "Savings stats write failed", { code: error.code || "error" }) });
 function recordCacheUsage(requestId, message, usage) {
   logEvent(requestId, message, usage);
   cacheStats.record(usage);
+  savingsStats.recordUsage(usage);
 }
 // 开关打开时按 session 覆盖保存客户端原样发来的请求，供本地页面的 Sessions 标签查看。
 const requestSnapshots = createRequestSnapshots({ onError: (error) => logWarn("snapshots", "Request snapshot write failed", { code: error.code || "error" }) });
 const authRouter = createAuthRouter({
   port: PORT,
   cacheStats,
+  savingsStats,
   requestSnapshots,
   macosService,
   projectMemory: projectMemoryInstaller,
@@ -712,6 +717,7 @@ const server = http.createServer(async (req, res) => {
         if (prepared.stats.packed_results || prepared.stats.recalled_results) {
           logEvent(requestId, "Gateway online summary", prepared.stats);
         }
+        if (!readOnly) savingsStats.recordSummary({ ...prepared.stats, superseded_read_bytes: measureSupersededReads(body) });
         // 摘要账本按客户端原始消息记录，项目记忆的注入与改写在其后进行。
         const memory = projectMemoryGateway.prepare(prepared.body, { enabled: onlineSummary.getStatus().projectMemory === true, readOnly });
         if (memory.triggers.length) logEvent(requestId, "Project memory update queued", { calls: memory.triggers.length });
@@ -817,6 +823,7 @@ server.headersTimeout = SERVER_TIMEOUT + 1000;
 syncClaudeSettings();
 // 快照写入只在启动截断点之后开启，VM 导入测试永远不写真实目录。
 requestSnapshots.start();
+savingsStats.start();
 // 真实进程信号只在启动截断点之后注册，VM 导入测试不污染主进程。
 server.on("connection", (socket) => {
   proxySockets.add(socket);

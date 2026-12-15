@@ -318,6 +318,17 @@
     </div>
 
     <div id="panel-cache" role="tabpanel" aria-labelledby="tab-cache" hidden>
+    <section class="card" aria-labelledby="savings-heading">
+      <h2 id="savings-heading">Last 7 days</h2>
+      <p class="hint">Saved on disk per local day (numbers only). Token figures are estimates: bytes ÷ 4. "Avoided" is what Online Summary kept out of requests; most of it would have been cheap cache reads, so the money saved is far smaller than the token count. "Superseded Read" is measured only: older Read outputs fully covered by a later Read of the same lines. Nothing is removed.</p>
+      <p id="savings-summary" class="status" role="status" aria-live="polite"></p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Date</th><th class="num">Requests</th><th class="num">Input tokens</th><th class="num">Hit rate</th><th class="num">New summaries</th><th class="num">Avoided ≈tokens</th><th class="num">Superseded Read ≈tokens</th></tr></thead>
+          <tbody id="savings-days"></tbody>
+        </table>
+      </div>
+    </section>
     <section class="card" aria-labelledby="cache-heading">
       <h2 id="cache-heading">Prompt Cache</h2>
       <p class="hint">Cache hit rate per model since the proxy started (kept in memory only; cleared on restart). Hit rate = cache-read input tokens ÷ total input tokens.</p>
@@ -1081,7 +1092,29 @@
       return row;
     }
     const formatTokens = (value) => Number(value || 0).toLocaleString();
+    const bytesToTokens = (bytes) => formatTokens(Math.round(Number(bytes || 0) / 4));
+    const hitRate = (read, total) => `${total > 0 ? Math.round(read / total * 1000) / 10 : 0}%`;
+    async function refreshSavingsStats() {
+      const summary = document.getElementById("savings-summary");
+      try {
+        const stats = await apiRequest("/api/auth/savings-stats");
+        const days = Array.isArray(stats.days) ? stats.days : [];
+        document.getElementById("savings-days").replaceChildren(...days.map((day) => cacheRow([
+          cacheCell(day.date), cacheCell(formatTokens(day.requests), true), cacheCell(formatTokens(day.totalInputTokens), true),
+          cacheCell(hitRate(day.cacheReadInputTokens, day.totalInputTokens), true), cacheCell(formatTokens(day.summarizedResults), true),
+          cacheCell(bytesToTokens(day.avoidedBytes), true), cacheCell(bytesToTokens(day.supersededReadBytes), true)])));
+        const totals = stats.totals;
+        summary.textContent = days.length && totals
+          ? `7 days: ≈${bytesToTokens(totals.avoidedBytes)} tokens avoided by ${formatTokens(totals.summarizedResults)} summaries · cache hit ${hitRate(totals.cacheReadInputTokens, totals.totalInputTokens)} · ≈${bytesToTokens(totals.supersededReadBytes)} tokens in superseded Reads.`
+          : "No requests recorded in the last 7 days.";
+        summary.dataset.kind = "";
+      } catch (error) {
+        summary.textContent = error.message;
+        summary.dataset.kind = "error";
+      }
+    }
     async function refreshCacheStats() {
+      refreshSavingsStats();
       const status = document.getElementById("cache-status");
       try {
         const stats = await apiRequest("/api/auth/cache-stats");

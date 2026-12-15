@@ -39,7 +39,7 @@ async function parityGateway(t, { old, route, routes = [route], auth, loadAuth =
     process: { env: {}, platform: process.platform }, console: { log: onLog, warn() {}, error() {} } });
   const stubs = new Map([
     ["lib/model-discovery.js", { createModelDiscovery: () => async () => ({ data: routes }) }],
-    ["lib/online-summary.js", { createOnlineSummary: () => ({ prepare: async (body) => ({ body, stats: {} }), getStatus: () => ({}) }), createSummarySettings: () => ({}) }],
+    ["lib/online-summary.js", { createOnlineSummary: () => ({ prepare: async (body) => ({ body, stats: {} }), getStatus: () => ({}) }), createSummarySettings: () => ({}), measureSupersededReads: () => 0 }],
     ["lib/summary-model.js", { createSummaryModel: () => ({}) }],
     ["lib/request-snapshots.js", { createRequestSnapshots: () => ({ record() {}, start() {} }) }],
     ["lib/credential-store.js", { defaultStore: {} }],

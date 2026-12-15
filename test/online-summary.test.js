@@ -5,7 +5,7 @@ const os = require("os");
 const path = require("path");
 const crypto = require("crypto");
 const { execFileSync } = require("child_process");
-const { createOnlineSummary, createSummarySettings, getFeatureConfigPath, getStatus, setFeatures, render, THRESHOLD_BYTES } = require("../lib/online-summary");
+const { createOnlineSummary, createSummarySettings, getFeatureConfigPath, getStatus, setFeatures, render, measureSupersededReads, THRESHOLD_BYTES } = require("../lib/online-summary");
 
 const large = "BEGIN\n" + "exact archived line\n".repeat(1800) + "END\n";
 const readTool = { name: "Read", input_schema: { type: "object", properties: { file_path: { type: "string" } } } };
@@ -662,4 +662,22 @@ test("setFeatures leaves the file untouched when the resulting bytes are identic
   setFeatures({ claudeLauncher: true }, filename, spy);
   assert.deepEqual(writes, []);
   assert.equal(fs.statSync(filename).ino, before.ino);
+});
+
+test("superseded Read bytes count only older content reads fully covered by a later read of the same file", () => {
+  const read = (id, input) => ({ role: "assistant", content: [{ type: "tool_use", id, name: "Read", input }] });
+  const result = (id, text, extra = {}) => ({ role: "user", content: [{ type: "tool_result", tool_use_id: id, content: text, ...extra }] });
+  const lines = (from, count) => Array.from({ length: count }, (_, index) => `${String(from + index).padStart(6)}\tline`).join("\n");
+  const body = { messages: [
+    read("a", { file_path: "/repo/a.js" }), result("a", lines(1, 50)),                                // covered by "c"
+    read("b", { file_path: "/repo/a.js", offset: 3000, limit: 10 }), result("b", lines(3000, 10)),   // beyond default 2000-line read
+    read("c", { file_path: "/repo/x/../a.js" }), result("c", lines(1, 60)),                           // latest full read
+    read("d", { file_path: "/repo/a.js" }), result("d", "File unchanged since last read."),           // stub never supersedes
+    read("e", { file_path: "/repo/b.js", offset: 10, limit: 5 }), result("e", lines(10, 5)),         // covered by "f"
+    read("f", { file_path: "/repo/b.js", offset: 5, limit: 20 }), result("f", lines(5, 20)),
+    read("g", { file_path: "/repo/c.js" }), result("g", "error", { is_error: true }),
+    read("h", { file_path: "/repo/c.js" }), result("h", lines(1, 3))
+  ] };
+  assert.equal(measureSupersededReads(body), Buffer.byteLength(lines(1, 50)) + Buffer.byteLength(lines(10, 5)));
+  assert.equal(measureSupersededReads({ messages: [] }), 0);
 });

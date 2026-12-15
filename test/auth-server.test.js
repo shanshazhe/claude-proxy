@@ -285,6 +285,14 @@ test("cache stats endpoint returns empty lists when no stats store is configured
   const { api } = await fixture(t);
   assert.deepEqual(JSON.parse((await api("/api/auth/cache-stats")).text), { models: [], recent: [] });
 });
+test("savings stats endpoint returns the persisted snapshot, or an empty one when unconfigured", async (t) => {
+  const snapshot = { days: [{ date: "2026-12-15", avoidedBytes: 10 }], totals: { avoidedBytes: 10 } };
+  const { port, api } = await fixture(t, { savingsStats: { snapshot: () => snapshot } });
+  assert.deepEqual(JSON.parse((await api("/api/auth/savings-stats")).text), snapshot);
+  assert.equal((await request(port, "/api/auth/savings-stats")).status, 403, "missing nonce is rejected");
+  const empty = await fixture(t);
+  assert.deepEqual(JSON.parse((await empty.api("/api/auth/savings-stats")).text), { days: [], totals: null });
+});
 test("device start and flow polling use snapshots without invalidating catalogs before success", async (t) => {
   const flows = new Map();
   const started = [];

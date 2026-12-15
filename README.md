@@ -457,6 +457,7 @@ Main endpoints:
 | `GET /`, `GET /login` | Local page: **Login** tab (accounts) and **Settings** tab (CLI and feature configuration); `/#settings` opens Settings directly |
 | `GET /api/auth/status` | Nonce-protected credential / CLI / Statusline / Online Summary / service / Project Code Memory status; never returns tokens |
 | `GET /api/auth/cache-stats` | Nonce-protected in-memory prompt cache statistics (per-model totals and recent requests) for the **Prompt Cache** tab; no request content |
+| `GET /api/auth/savings-stats` | Nonce-protected per-day totals for the last 7 local days (requests, input/cache tokens, new summaries, packed results, avoided bytes, superseded Read bytes) for the **Prompt Cache** tab; numbers only |
 | `POST /api/auth/provider-key/configure` | Nonce-protected API key update for Z.ai, DeepSeek, Kimi, Moonshot and MiniMax: `{ "provider": "zai", "zai-coding-cn", "deepseek", "kimi-coding", "moonshotai" or "moonshotai-cn", "apiKey": "..." }` or `{ "provider": ..., "remove": true }` |
 | `POST /api/auth/chatgpt/start` | Starts ChatGPT device authorization; the page sends `{}` |
 | `POST /api/auth/copilot/start` | Starts Copilot device authorization; the page sends `{}` |
@@ -516,6 +517,8 @@ Unless an explicit top-level `cache_control` or a disable switch is present, the
 Copilot's native usage fields, including `cache_read_input_tokens` and `cache_creation_input_tokens`, are preserved in the Anthropic JSON / SSE output assembled from Pi results and native metadata. The Claude adapter retains existing cache preparation, explicit markers, and native thinking signatures without using GPT's Responses replay cache. A failing statistics callback does not interrupt the response.
 
 The **Prompt Cache** tab on the local page shows the cache hit rate (cache-read input tokens ÷ total input tokens) per model and provider for GPT, Copilot Claude, and NVIDIA requests, plus the most recent 20 requests with their `prefix_id`. The same records are still written to the log as `Prompt cache usage` / `OpenAI prompt cache usage`. The statistics are kept in memory only and reset when the proxy restarts.
+
+Above them, **Last 7 days** shows per-day totals saved in `~/.claude/claude-proxy/savings-stats.json` (numbers only, mode 0600, days older than 7 dropped): requests, input tokens and cache hit rate, new Online Summary results, the bytes Online Summary kept out of requests, and *superseded Read* bytes. Superseded Read bytes are measured only, nothing is removed: they count older Read outputs that a later Read of the same file fully covers (same or wider line range, line-numbered content only, so a "File unchanged" reply never counts). Token columns estimate tokens as bytes ÷ 4. Most avoided bytes would have been cache reads, so the money saved is much smaller than the token figure suggests.
 
 ### Responses replay and other local caches
 
