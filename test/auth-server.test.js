@@ -798,3 +798,65 @@ test("MiniMax keys use the provider-key route; MINIMAX_CN_API_KEY locks only the
   assert.deepEqual(status["minimax-cn"], { configured: true, environmentOverride: true, suffix: "" });
   assert.equal(store.readAuth().minimax.key, "sk-fixture-mm-3333");
 });
+
+test("Peer Consult toggle, model and consultation APIs require the page guards and accept only their bodies", async (t) => {
+  const id = "c".repeat(64);
+  const calls = [];
+  let enabled = false;
+  const consultPeer = { getStatus: async () => ({ state: enabled ? "installed" : "absent", enabled }),
+    enable: async () => { calls.push("enable"); enabled = true; return { ok: true, changed: true }; },
+    disable: async () => { calls.push("disable"); enabled = false; return { ok: true, changed: true }; } };
+  const consultPeerModels = { getStatus: async () => ({ model: null, defaultModel: "gpt-6-luna", models: ["gpt-6-luna"] }),
+    configure: async (patch) => { calls.push(patch); return { model: patch.consultPeerModel, defaultModel: "gpt-6-luna", models: ["gpt-6-luna"] }; } };
+  const consultations = { list: () => ({ sessions: [{ id, lastTopic: "t" }] }), read: (value) => value === id ? { id, turns: [] } : null,
+    clear: async () => { calls.push("clear"); return 2; } };
+  const consultRetention = { getStatus: () => ({ retentionDays: 30, retentionOptions: [7, 30, 0] }),
+    configure: async (days) => { calls.push({ days }); return { retentionDays: days, retentionOptions: [7, 30, 0] }; } };
+  let custom = null;
+  const consultPrompt = { getStatus: () => ({ prompt: custom || "default", customPrompt: custom !== null }),
+    configure: (prompt) => { custom = prompt; return { prompt: custom || "default", customPrompt: custom !== null }; } };
+  const { port, api } = await fixture(t, { consultPeer, consultPeerModels, consultations, consultRetention, consultPrompt });
+  const promptPost = (body) => api("/api/auth/consult-peer/prompt/configure", { method: "POST", body: JSON.stringify(body) });
+  assert.equal((await promptPost({ prompt: 3 })).status, 400);
+  assert.equal((await promptPost({ prompt: "x", extra: 1 })).status, 400);
+  assert.deepEqual(JSON.parse((await promptPost({ prompt: "Be strict." })).text).promptSettings, { available: true, prompt: "Be strict.", customPrompt: true });
+  assert.deepEqual(JSON.parse((await api("/api/auth/status")).text).consultPeer.promptSettings, { available: true, prompt: "Be strict.", customPrompt: true });
+  assert.equal(JSON.parse((await promptPost({ prompt: null })).text).promptSettings.customPrompt, false);
+  const status = JSON.parse((await api("/api/auth/status")).text).consultPeer;
+  assert.deepEqual(status.retention, { available: true, retentionDays: 30, retentionOptions: [7, 30, 0] });
+  const retention = (body) => api("/api/auth/consult-peer/retention/configure", { method: "POST", body: JSON.stringify(body) });
+  assert.equal((await retention({ retentionDays: "7" })).status, 400);
+  assert.equal((await retention({ retentionDays: 7, extra: 1 })).status, 400);
+  assert.equal(JSON.parse((await retention({ retentionDays: 7 })).text).retention.retentionDays, 7);
+  calls.length = 0;
+  assert.equal(status.enabled, false);
+  assert.equal(status.state, "absent");
+  assert.deepEqual(status.modelSettings, { available: true, model: null, defaultModel: "gpt-6-luna", models: ["gpt-6-luna"] });
+
+  const post = (route, body, headers) => api(route, { method: "POST", body: JSON.stringify(body), headers });
+  assert.equal((await post("/api/auth/consult-peer/configure", { enabled: "yes" })).status, 400);
+  assert.equal((await post("/api/auth/consult-peer/configure", { enabled: true }, { Origin: "http://evil.test" })).status, 403);
+  const on = JSON.parse((await post("/api/auth/consult-peer/configure", { enabled: true })).text);
+  assert.equal(on.ok, true);
+  assert.equal(on.enabled, true);
+  assert.equal((await post("/api/auth/consult-peer/models/configure", { model: "x", extra: 1 })).status, 400);
+  assert.equal(JSON.parse((await post("/api/auth/consult-peer/models/configure", { model: "gpt-6-luna" })).text).modelSettings.model, "gpt-6-luna");
+  assert.equal(JSON.parse((await post("/api/auth/consult-peer/configure", { enabled: false })).text).enabled, false);
+
+  assert.deepEqual(JSON.parse((await api("/api/auth/consultations")).text), consultations.list());
+  assert.deepEqual(JSON.parse((await api(`/api/auth/consultations/${id}`)).text), { id, turns: [] });
+  assert.equal((await api(`/api/auth/consultations/${"d".repeat(64)}`)).status, 404);
+  assert.equal((await request(port, "/api/auth/consultations")).status, 403);
+  assert.equal((await post("/api/auth/consultations/clear", { all: true })).status, 400);
+  assert.deepEqual(JSON.parse((await post("/api/auth/consultations/clear", {})).text), { success: true, removed: 2 });
+  assert.deepEqual(calls, ["enable", { consultPeerModel: "gpt-6-luna" }, "disable", "clear"]);
+});
+
+test("Peer Consult disable conflicts report 409 without leaking details", async (t) => {
+  const consultPeer = { getStatus: async () => ({ state: "conflict", enabled: false }),
+    disable: async () => { throw Object.assign(new Error("x"), { code: "CONSULT_PEER_CONFLICT" }); } };
+  const { api } = await fixture(t, { consultPeer });
+  const response = await api("/api/auth/consult-peer/configure", { method: "POST", body: JSON.stringify({ enabled: false }) });
+  assert.equal(response.status, 409);
+  assert.match(JSON.parse(response.text).error, /different consult-peer entry/);
+});

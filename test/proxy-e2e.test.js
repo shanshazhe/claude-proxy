@@ -133,7 +133,8 @@ for (const platform of ["mac", "windows"]) {
         if (name === "../lib/online-summary") return { ...observations,
           createOnlineSummary: (options) => observations.createOnlineSummary({
             ...options, configFile: path.join(root, "features.json"), archiveRoot: path.join(root, "observations") }),
-          createSummarySettings: (options) => observations.createSummarySettings({ ...options, configFile: path.join(root, "features.json") }) };
+          createSummarySettings: (options) => observations.createSummarySettings({ ...options, configFile: path.join(root, "features.json") }),
+          createConsultPeerModelSettings: (options) => observations.createConsultPeerModelSettings({ ...options, configFile: path.join(root, "features.json") }) };
         if (name === "../lib/pi-model") return { requestPiModel: (body, options) => requestPiModel(body, {
           ...options, fetchImpl: body.model.startsWith("claude-") ? copilotFetch : openaiFetch,
           loadAuth: async () => body.model.startsWith("claude-")
@@ -180,6 +181,27 @@ for (const platform of ["mac", "windows"]) {
     t.after(async () => { router.close(); server.closeAllConnections(); await new Promise((resolve) => server.close(resolve)); fs.rmSync(root, { recursive: true, force: true }); });
     const base = `http://127.0.0.1:${port}`;
     assert.equal((await (await fetch(base + "/health")).json()).status, "ok");
+    // /v1/consult 只接受本机、非浏览器的 JSON；功能关闭时直接回复，不调用模型、不写文件，也不带通配 CORS。
+    const consult = (headers, body = JSON.stringify({ session: "session-e2e-1", topic: "t", message: "m" })) => new Promise((resolve, reject) => {
+      const req = http.request({ hostname: "127.0.0.1", port, path: "/v1/consult", method: "POST",
+        headers: { "Content-Type": "application/json", ...headers } }, (res) => {
+        let text = "";
+        res.on("data", (chunk) => { text += chunk; });
+        res.on("end", () => resolve({ status: res.statusCode, text, cors: res.headers["access-control-allow-origin"] }));
+      });
+      req.on("error", reject);
+      req.end(body);
+    });
+    assert.equal((await consult({ Origin: "http://evil.test" })).status, 403);
+    assert.equal((await consult({ "Sec-Fetch-Site": "cross-site" })).status, 403);
+    assert.equal((await consult({ Host: "evil.test" })).status, 403);
+    assert.equal((await consult({ "Content-Type": "text/plain" })).status, 403);
+    assert.equal((await consult({}, "{bad")).status, 400);
+    assert.equal((await consult({}, JSON.stringify({ session: "x", topic: "t", message: "m" }))).status, 400);
+    const consultOff = await consult({});
+    assert.equal(consultOff.status, 200);
+    assert.equal(consultOff.cors, undefined);
+    assert.match(JSON.parse(consultOff.text).text, /turned off/);
     assert.equal((await fetch(base + "/features")).status, 200);
     const page = await fetch(base + "/login");
     const nonce = (await page.text()).match(/nonce="([a-zA-Z0-9_-]+)"/)[1];

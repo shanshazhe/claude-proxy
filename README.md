@@ -13,6 +13,7 @@ A local gateway for Claude Code. Access GPT through ChatGPT / Codex device autho
 - [Registering a macOS service](#registering-a-macos-service)
 - [Gateway-maintained Project Code Memory](#gateway-maintained-project-code-memory)
 - [Installing Coding Discipline](#installing-coding-discipline)
+- [Peer Consult (experimental)](#peer-consult-experimental)
 - [Model selection and API](#model-selection-and-api)
 - [Streaming, tools, images, and reasoning](#streaming-tools-images-and-reasoning)
 - [Built-in WebSearch](#built-in-websearch)
@@ -417,6 +418,19 @@ NVIDIA and Copilot Claude models use built-in `WebSearch` without enabling anyth
 
 - The local search route accepts only non-browser loopback JSON clients and allows up to four concurrent searches. Provider credentials and availability still apply.
 - The proxy reads provider settings only from `<CLI config directory>/pi-web-access/web-search.json`, or uses `auto` if the file is absent. Restart the proxy after changing settings. To disable local search, set `"webSearch": { "enabled": false }` in that file (remove any explicit `tools.webSearch.enabled` override). Disabled requests return HTTP 403 with `本地搜索已关闭` without calling the provider.
+
+## Peer Consult (experimental)
+
+**Enable Peer Consult** on the **Settings** tab registers a `consult-peer` MCP server (built-in Node modules only) that gives Claude a `consult_peer({ topic, message })` tool. When a task is hard (a non-obvious design choice, an approach that keeps failing, a bug it cannot locate, a risky multi-file change) Claude describes the problem and relevant code to the **peer model** you select, then continues with the feedback. Turning it on increases token usage.
+
+- The tool is marked always-loaded and the server sends usage instructions, so Claude calls it on its own instead of only seeing a deferred tool name.
+- Each call is one round; a topic allows at most 3 rounds. The 4th call returns without calling the model.
+- Each MCP process (one per Claude session) uses a random session id. Rounds are saved per session in `~/.claude/claude-proxy/consultations/<SHA-256>.json` (folder `0700`, files `0600`, atomic writes, newest 50 sessions). Every round sends the whole session history as one append-only conversation with a fixed system prompt, so the peer's prompt cache is reused: GPT gets a stable `prompt_cache_key` and Claude gets a cache breakpoint on the last message. History over about 200 KB is trimmed by whole topics, then by rounds, always keeping the latest round.
+- The peer may be any catalog model (default: Luna, then Haiku). Output is capped at 32768 tokens including reasoning, with a 600-second deadline. Only the peer's answer goes back to Claude; its thinking is used only for display.
+- Every answer reminds Claude that the peer cannot see the repository and may be wrong: adopt a point only with concrete evidence, reject assumptions that do not hold in your language or runtime, avoid defensive code for undemonstrated risks, and list each point as adopted or rejected.
+- The card also sets the peer system prompt (saved as `consultPeerPrompt`; Reset restores the built-in reviewer prompt) and a retention period (`consultRetentionDays`, 7/14/30/60/90 days or never, default 30), checked at startup, hourly and on change. Model, prompt and retention changes apply to the next round without a restart.
+- The **Consults** tab lists sessions and shows each round's question and answer. A round in progress is marked **● Live** and refreshes every second with the peer's thinking and streaming answer. That live state stays in proxy memory and is discarded when the round ends.
+- `/v1/consult` accepts only loopback, non-browser JSON requests (no `Origin` or `Sec-Fetch-Site`) on the proxy port, up to 128 KiB. The toggle edits only `mcpServers.consult-peer` in `~/.claude.json` (private byte backup first, re-read before the atomic replace; a different existing entry is replaced only by an explicit enable and never removed by disable). Open a new Claude session after changing the toggle. Claude Code asks for permission on the first call; you can allow `mcp__consult-peer__consult_peer` in your own settings.
 
 ## Model selection and API
 

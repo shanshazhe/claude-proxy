@@ -204,3 +204,38 @@ test("a saved custom prompt replaces the built-in system prompt for GPT and Clau
   assert.deepEqual(systems, [DEFAULT_PROMPT, DEFAULT_PROMPT]);
   assert.match(DEFAULT_PROMPT, /Reply with JSON only/);
 });
+
+test("consult completions use the chosen model, multi-turn input, cache hints and stream deltas", async () => {
+  const requests = [];
+  const model = createSummaryModel({ getAvailableModels: catalog(["gpt-6-luna", "claude-haiku-5.5", "nvidia/test"]),
+    requestModelImpl: async (body, options) => {
+      requests.push({ body, options });
+      await options.onEvent?.({ type: "thinking_delta", delta: "weighing" });
+      await options.onEvent?.({ type: "text_delta", delta: "answer" });
+      return { content: [{ type: "thinking", thinking: "weighing" }, { type: "text", text: "answer" }] };
+    } });
+  const input = [{ role: "user", content: "q1" }, { role: "assistant", content: "a1" }, { role: "user", content: "q2" }];
+  const thinking = [];
+  const text = [];
+  const result = await model.complete({ system: "peer system", input, model: "nvidia/test", cacheKey: "k".repeat(64),
+    onThinking: (delta) => thinking.push(delta), onText: (delta) => text.push(delta) });
+  // 只返回正文；思考增量只交给回调。
+  assert.deepEqual(result, { model: "nvidia/test", text: "answer" });
+  assert.deepEqual(thinking, ["weighing"]);
+  assert.deepEqual(text, ["answer"]);
+  const { body, options } = requests[0];
+  assert.equal(body.model, "nvidia/test");
+  assert.equal(body.system, "peer system");
+  assert.equal(body.prompt_cache_key, "consult-" + "k".repeat(48));
+  assert.deepEqual(body.messages.slice(0, 2), input.slice(0, 2));
+  assert.deepEqual(body.messages[2], { role: "user", content: [{ type: "text", text: "q2", cache_control: { type: "ephemeral" } }] });
+  assert.equal(options.route.id, "nvidia/test");
+  // 调用方的对话数组不被修改。
+  assert.deepEqual(input[2], { role: "user", content: "q2" });
+  // 不传 model 时仍是原来的 Luna/Haiku 顺序，也不带缓存键。
+  await model.complete({ system: "s", input: "i" });
+  assert.equal(requests[1].body.model, "gpt-6-luna");
+  assert.equal(requests[1].body.prompt_cache_key, undefined);
+  assert.equal(requests[1].options.onEvent, undefined);
+  assert.deepEqual(await model.listConsultModels(), ["claude-haiku-5.5", "gpt-6-luna", "nvidia/test"]);
+});

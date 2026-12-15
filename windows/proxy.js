@@ -10,7 +10,8 @@ const { withClientSafeguardResults } = require("../lib/mock-safeguards");
 const { selectModel, catalogModelId, toGatewayModels } = require("../lib/model-routing");
 const { createModelDiscovery } = require("../lib/model-discovery");
 const { parseWebSearchRequest, runWebSearch, toAnthropicMessage, toAnthropicEvents } = require("../lib/web-search");
-const { createOnlineSummary, createSummarySettings, measureSupersededReads } = require("../lib/online-summary");
+const { createOnlineSummary, createSummarySettings, createConsultPeerModelSettings, measureSupersededReads,
+  setFeatures: setGatewayFeatures, RETENTION_OPTIONS } = require("../lib/online-summary");
 const { createSummaryModel, DEFAULT_PROMPT: DEFAULT_SUMMARY_PROMPT } = require("../lib/summary-model");
 const { defaultStore: credentialStore } = require("../lib/credential-store");
 const { createAuthRouter } = require("../lib/auth-server");
@@ -26,6 +27,8 @@ const { createProjectMemoryMaintainer } = require("../lib/project-memory-maintai
 const { createCacheStats } = require("../lib/cache-stats");
 const { createSavingsStats } = require("../lib/savings-stats");
 const { createRequestSnapshots } = require("../lib/request-snapshots");
+const { createConsultPeer, SYSTEM_PROMPT: DEFAULT_CONSULT_PROMPT } = require("../lib/consult-peer");
+const { createConsultPeerInstaller } = require("../lib/consult-peer-install");
 
 const PORT = 8082;
 // As a macOS service, start with a fresh log once it has passed 4 MiB; otherwise launchd keeps appending.
@@ -59,6 +62,27 @@ const projectMemoryMaintainer = createProjectMemoryMaintainer({
   onEvent: (details) => logEvent("project-memory", "Project memory updated", details),
   onWarning: (details) => logWarn("project-memory", "Project memory update failed", details)
 });
+// 讨论工具：consult-peer MCP server 把主模型的问题发到 /v1/consult；模型、提示词、保留天数每次重新读取。
+const consultPeer = createConsultPeer({
+  complete: (request) => summaryModel.complete(request),
+  isEnabled: () => onlineSummary.getStatus().consultPeer === true,
+  getModel: () => onlineSummary.getStatus().consultPeerModel,
+  getPrompt: () => onlineSummary.getStatus().consultPeerPrompt,
+  getRetentionDays: () => onlineSummary.getStatus().consultRetentionDays,
+  onEvent: (details) => logEvent("consult-peer", "Peer consulted", details),
+  onWarning: (details) => logWarn("consult-peer", "Peer consultation failed", details)
+});
+const MAX_CONSULT_BODY_BYTES = 128 * 1024;
+async function cleanupConsultations() {
+  try {
+    const removed = await consultPeer.cleanup();
+    if (removed) logEvent("consult-peer", "Consultation cleanup", { removed_sessions: removed });
+  } catch (_) { logWarn("consult-peer", "Consultation cleanup failed", { code: "cleanup_failed" }); }
+}
+const consultPromptStatus = () => {
+  const custom = onlineSummary.getStatus().consultPeerPrompt;
+  return { prompt: custom || DEFAULT_CONSULT_PROMPT, customPrompt: custom !== null };
+};
 
 let requestCounter = 0;
 
@@ -154,6 +178,50 @@ function getErrorType(status) {
   if (status === 401 || status === 403) return "authentication_error";
   if (status === 400) return "invalid_request_error";
   return "api_error";
+}
+
+// 只接受本机、Host 为本代理端口、非浏览器（无 Origin / Sec-Fetch-Site）的 JSON 请求。
+// Accept: application/x-ndjson 时逐行返回 {"thinking": "..."} 进度和最后的 {"text": "..."}；否则只返回一个 JSON。
+async function handleConsultRequest(req, res) {
+  const port = req.socket.localPort;
+  const local = ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.socket.remoteAddress) &&
+    [`localhost:${port}`, `127.0.0.1:${port}`, `[::1]:${port}`].includes(req.headers.host?.toLowerCase());
+  if (!local || req.headers.origin !== undefined || req.headers["sec-fetch-site"] !== undefined ||
+    !/^application\/json\b/i.test(req.headers["content-type"] || "")) {
+    sendJsonError(res, 403, "Forbidden");
+    req.resume();
+    return;
+  }
+  const chunks = [];
+  let bytes = 0;
+  for await (const chunk of req) {
+    bytes += chunk.length;
+    if (bytes > MAX_CONSULT_BODY_BYTES) {
+      sendJsonError(res, 413, `Request body exceeds ${MAX_CONSULT_BODY_BYTES} bytes`);
+      req.destroy();
+      return;
+    }
+    chunks.push(chunk);
+  }
+  const progress = /application\/x-ndjson/i.test(req.headers.accept || "");
+  let result;
+  try {
+    const input = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    const pending = consultPeer.consult(input, progress ? { onThinking: (thinking) => {
+      if (!res.writableEnded && !res.destroyed && typeof thinking === "string" && thinking) res.write(JSON.stringify({ thinking }) + "\n");
+    } } : {});
+    if (progress) res.writeHead(200, { "Content-Type": "application/x-ndjson" });
+    result = await pending;
+  } catch (error) {
+    if (res.headersSent) { res.end(JSON.stringify({ error: "Consultation failed" }) + "\n"); return; }
+    const status = error.status === 400 || error instanceof SyntaxError ? 400 : 500;
+    res.writeHead(status, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ error: error.status === 400 ? error.message : error instanceof SyntaxError ? "Invalid JSON" : "Consultation failed" }));
+    return;
+  }
+  if (progress) { res.end(JSON.stringify({ text: result.text }) + "\n"); return; }
+  res.writeHead(200, { "Content-Type": "application/json" });
+  res.end(JSON.stringify({ text: result.text }));
 }
 
 function sendJsonError(res, status, message) {
@@ -638,6 +706,26 @@ const authRouter = createAuthRouter({
   setup: claudeSetup,
   summarySettings: createSummarySettings({ getDefaultModel: summaryModel.getDefaultModel, listModels: summaryModel.listModels,
     defaultPrompt: DEFAULT_SUMMARY_PROMPT }),
+  consultPeer: createConsultPeerInstaller({ configRoot: getClaudeConfigRoot(), port: PORT }),
+  consultPeerModels: createConsultPeerModelSettings({ getDefaultModel: summaryModel.getDefaultModel, listModels: summaryModel.listConsultModels }),
+  consultations: consultPeer,
+  consultPrompt: {
+    getStatus: consultPromptStatus,
+    // 与内置提示词相同的文本按恢复默认处理，不保存副本。
+    configure: (prompt) => {
+      setGatewayFeatures({ consultPeerPrompt: prompt !== null && prompt.trim() === DEFAULT_CONSULT_PROMPT.trim() ? null : prompt });
+      return consultPromptStatus();
+    }
+  },
+  consultRetention: {
+    getStatus: () => ({ retentionDays: onlineSummary.getStatus().consultRetentionDays, retentionOptions: RETENTION_OPTIONS }),
+    configure: async (days) => {
+      setGatewayFeatures({ consultRetentionDays: days });
+      // 保存后立即按新天数清理一次，不必等下一个整点。
+      await cleanupConsultations();
+      return { retentionDays: onlineSummary.getStatus().consultRetentionDays, retentionOptions: RETENTION_OPTIONS };
+    }
+  },
   onCredentialsChanged: (provider, { preserveCatalog = false } = {}) => {
     if (provider === "nvidia") { getAvailableModels.invalidate(preserveCatalog ? undefined : provider); return; }
     getAvailableModels.invalidate();
@@ -653,6 +741,11 @@ const server = http.createServer(async (req, res) => {
   // 登录入口在通配 CORS 和请求日志之前处理，不记录认证 URL 或数据。
   if (await authRouter(req, res)) return;
   const requestId = nextRequestId();
+  // consult-peer MCP server 的讨论请求在通配 CORS 之前处理。
+  if (req.url === "/v1/consult" && req.method === "POST") {
+    await handleConsultRequest(req, res);
+    return;
+  }
 
   // Handle CORS
   res.setHeader("Access-Control-Allow-Origin", "*");
@@ -845,6 +938,9 @@ const cleanupObservationArchives = () => {
 };
 cleanupObservationArchives();
 setInterval(cleanupObservationArchives, 60 * 60 * 1000).unref();
+// 讨论记录同样在启动时和之后每小时按保留天数清理。
+cleanupConsultations();
+setInterval(cleanupConsultations, 60 * 60 * 1000).unref();
 // 从未选择时尝试安装并启用，精确匹配的已知旧版先备份再升级；开关已开时只升级精确匹配的已知旧版；显式关闭或配置不安全时不自动安装。
 projectMemoryInstaller.autoEnable().then((result) => {
   if (result) logEvent("project-memory", `Project Code Memory ${result.upgraded ? "upgraded" : "enabled"} automatically`, { installed: result.changed, previous_skill_backed_up: result.replaced });

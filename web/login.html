@@ -50,7 +50,15 @@
     [role="tabpanel"][hidden] { display: none; }
     h3 { margin: 18px 0 8px; font-size: 1rem; }
     .table-wrap { overflow-x: auto; }
-    main:has(#panel-sessions:not([hidden])) { width: min(100%, 1280px); }
+    main:has(#panel-sessions:not([hidden])), main:has(#panel-consults:not([hidden])) { width: min(100%, 1280px); }
+    .badge { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: .75rem; font-weight: 650; color: #8a5300; background: #fff1d6; border: 1px solid #f0c36d; }
+    #consult-turns { max-height: 75vh; overflow-y: auto; }
+    .consult-turn { margin: 0 0 18px; }
+    .consult-turn h3 { margin: 0 0 6px; font-size: .95rem; }
+    .consult-turn pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0 0 8px; padding: 10px; background: #f6f8fb; border-radius: 6px; font: 12px/1.5 ui-monospace, SFMono-Regular, Consolas, monospace; }
+    .consult-turn details summary { cursor: pointer; margin: 0 0 6px; color: #526176; }
+    .consult-turn details pre { max-height: 40vh; overflow-y: auto; }
+    .consult-live h3::after { content: " · live"; color: #c26b00; }
     .sessions { display: grid; grid-template-columns: minmax(220px, 320px) 1fr; gap: 14px; align-items: start; }
     .session-list { padding: 8px; max-height: 75vh; overflow-y: auto; }
     .session-list ul { list-style: none; margin: 0; padding: 0; }
@@ -65,6 +73,9 @@
     @media (prefers-color-scheme: dark) {
       .session-list button:hover, .session-list button[aria-current="true"] { background: #2a374b; }
       .session-list span { color: #b2bfd2; }
+      .badge { color: #ffd38a; background: #3a2c12; border-color: #7a5a1f; }
+      .consult-turn pre { background: #111722; color: #e7edf7; border: 1px solid #364254; }
+      .consult-turn details summary { color: #b2bfd2; }
     }
     table { width: 100%; border-collapse: collapse; font-size: .92rem; font-variant-numeric: tabular-nums; }
     th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #e4e8ef; white-space: nowrap; }
@@ -97,6 +108,7 @@
       <button id="tab-settings" class="tab" type="button" role="tab" aria-controls="panel-settings" aria-selected="false" tabindex="-1">Settings</button>
       <button id="tab-cache" class="tab" type="button" role="tab" aria-controls="panel-cache" aria-selected="false" tabindex="-1">Prompt Cache</button>
       <button id="tab-sessions" class="tab" type="button" role="tab" aria-controls="panel-sessions" aria-selected="false" tabindex="-1">Sessions</button>
+      <button id="tab-consults" class="tab" type="button" role="tab" aria-controls="panel-consults" aria-selected="false" tabindex="-1">Consults</button>
     </nav>
 
     <div id="panel-login" role="tabpanel" aria-labelledby="tab-login">
@@ -315,6 +327,29 @@
       </div>
       <p id="online-summary-status" class="status" role="status" aria-live="polite">Loading Online Summary settings…</p>
     </section>
+
+    <section class="card" aria-labelledby="consult-peer-heading">
+      <h2 id="consult-peer-heading">Peer Consult</h2>
+      <p>Adds a <code>consult_peer</code> MCP tool to your Claude config for every project. Whenever Claude finds a problem hard (a design trade-off, an approach that keeps failing, a risky multi-file change), it can describe the problem to the peer model selected below and continue with its feedback. Each call is one round; a topic allows at most 3 rounds. Each Claude session keeps one discussion file, so the peer sees every earlier round of that session and its prompt cache is reused round after round. View the discussions in the Consults tab.</p>
+      <label class="toggle" for="consult-peer-enabled"><input id="consult-peer-enabled" type="checkbox" disabled> Enable Peer Consult <span class="badge">Experimental</span></label>
+      <p class="hint">Turning this on increases token usage: every consultation sends the whole discussion so far to the peer model, and the peer's reply is added to Claude's context.</p>
+      <p id="consult-peer-status" class="status" role="status" aria-live="polite">Loading Peer Consult status…</p>
+      <label for="consult-peer-model">Peer model</label>
+      <select id="consult-peer-model" disabled></select>
+      <p class="hint">Whatever Claude writes in its question (code excerpts, errors) is sent to the selected model's provider. Registers <code>mcpServers.consult-peer</code> in your global Claude config (<code>~/.claude.json</code>); turning it off removes only that entry and keeps saved discussions. Open a new Claude session after changing the toggle; model changes apply immediately.</p>
+      <p id="consult-peer-model-status" class="status" role="status" aria-live="polite">Loading peer model settings…</p>
+      <label for="consult-peer-prompt">Peer system prompt</label>
+      <textarea id="consult-peer-prompt" rows="12" spellcheck="false" disabled></textarea>
+      <p class="hint">Sent to the peer model as its system prompt on every round. Changes apply to the next consultation; the peer's prompt cache is rebuilt once after a change. Reset restores the built-in reviewer prompt.</p>
+      <div class="row">
+        <button id="consult-peer-prompt-save" type="button" disabled>Save prompt</button>
+        <button id="consult-peer-prompt-reset" class="secondary" type="button" disabled>Reset to default</button>
+      </div>
+      <p id="consult-peer-prompt-status" class="status" role="status" aria-live="polite"></p>
+      <label for="consult-peer-retention">Delete discussions after</label>
+      <select id="consult-peer-retention" disabled></select>
+      <p id="consult-peer-retention-status" class="status" role="status" aria-live="polite"></p>
+    </section>
     </div>
 
     <div id="panel-cache" role="tabpanel" aria-labelledby="tab-cache" hidden>
@@ -369,12 +404,31 @@
     </div>
 
     <p id="storage-path" class="summary" aria-live="polite">Credential directory: loading…</p>
+    <div id="panel-consults" role="tabpanel" aria-labelledby="tab-consults" hidden>
+    <section class="card" aria-labelledby="consults-heading">
+      <h2 id="consults-heading">Peer Consultations</h2>
+      <p class="hint">Discussions between Claude and the peer model, one file per Claude session (the 50 most recent sessions are kept). A round in progress is shown live, with the peer's thinking for display only. Turn Peer Consult on in the Settings tab.</p>
+      <p id="consults-status" class="status" role="status" aria-live="polite">Loading consultations…</p>
+      <div class="row">
+        <button id="consults-refresh" class="secondary" type="button">Refresh list</button>
+        <button id="consults-clear" class="secondary" type="button">Clear all</button>
+      </div>
+    </section>
+    <div class="sessions">
+      <nav class="card session-list" aria-label="Consultation sessions"><ul id="consult-list"></ul></nav>
+      <section class="card session-view" aria-label="Selected consultation">
+        <p id="consult-meta" class="hint">Select a session to load its discussion.</p>
+        <div id="consult-turns"></div>
+      </section>
+    </div>
+    </div>
+
     <p class="footnote">Local access only. Do not share device codes or API keys.</p>
   </main>
   <script nonce="__AUTH_NONCE__">
     "use strict";
 
-    const tabs = ["login", "settings", "cache", "sessions"].map((name) => ({ name, tab: document.getElementById("tab-" + name), panel: document.getElementById("panel-" + name) }));
+    const tabs = ["login", "settings", "cache", "sessions", "consults"].map((name) => ({ name, tab: document.getElementById("tab-" + name), panel: document.getElementById("panel-" + name) }));
     function selectTab(selected, focus) {
       for (const { name, tab, panel } of tabs) {
         const on = name === selected;
@@ -386,6 +440,7 @@
       window.history.replaceState(null, "", "#" + selected);
       if (selected === "cache") refreshCacheStats();
       if (selected === "sessions") refreshSnapshots();
+      if (selected === "consults") { refreshConsults(); scheduleConsultRefresh(); }
     }
     for (const [i, { name, tab }] of tabs.entries()) {
       tab.addEventListener("click", () => selectTab(name));
@@ -450,6 +505,7 @@
       renderProjectMemory(status.projectMemory || {});
       renderCodingDiscipline(status.codingDiscipline || {});
       renderOnlineSummary(status.onlineSummary || {});
+      renderConsultPeer(status.consultPeer || {});
       renderMacosService(status.macosService || {});
       const service = status.macosService;
       if (service?.state === "pending" && service.operation?.id && !macosServiceBusy) followMacosOperation(service);
@@ -878,6 +934,8 @@
         document.getElementById("online-summary-model").disabled = true;
         document.getElementById("online-summary-threshold").disabled = true;
         document.getElementById("online-summary-retention").disabled = true;
+        for (const id of ["consult-peer-enabled", "consult-peer-model", "consult-peer-retention", "consult-peer-prompt", "consult-peer-prompt-save", "consult-peer-prompt-reset"]) document.getElementById(id).disabled = true;
+        if (!consultPeerMessage) setMessage(document.getElementById("consult-peer-status"), "Unable to load Peer Consult status. The setting is disabled.", "error");
         for (const id of ["online-summary-prompt", "online-summary-prompt-save", "online-summary-prompt-reset"]) document.getElementById(id).disabled = true;
         if (!onlineSummaryMessage) setMessage(document.getElementById("online-summary-status"), "Unable to load Online Summary settings.", "error");
         if (!projectMemoryMessage) { document.getElementById("project-memory-enabled").checked = false; setMessage(document.getElementById("project-memory-status"), "Unable to load Project Code Memory status. The setting is disabled.", "error"); }
@@ -1221,10 +1279,265 @@
         button.disabled = false;
       }
     }
+    let consultPeerBusy = false;
+    let consultPeerMessage = null;
+    let consultPeerWanted = null;
+    let consultPeerModelPending = null;
+    let consultPeerModelMessage = null;
+    let consultPeerRetentionMessage = null;
+    let consultPeerPromptEdited = false;
+    let consultPeerPromptMessage = null;
+    let lastConsultPeer = {};
+    function renderConsultPeer(status) {
+      lastConsultPeer = status;
+      const toggle = document.getElementById("consult-peer-enabled");
+      const element = document.getElementById("consult-peer-status");
+      toggle.checked = consultPeerBusy && consultPeerWanted !== null ? consultPeerWanted : status.enabled === true;
+      toggle.disabled = consultPeerBusy || (status.state === "unavailable" && !status.enabled);
+      const settings = { ...status.modelSettings, ...(consultPeerModelPending ? { model: consultPeerModelPending } : null) };
+      const select = document.getElementById("consult-peer-model");
+      const models = Array.isArray(settings.models) ? settings.models.filter((model) => typeof model === "string") : [];
+      const selected = settings.model || settings.defaultModel || "";
+      if (selected && !models.includes(selected)) models.unshift(selected);
+      select.replaceChildren(...models.map((model) => {
+        const option = document.createElement("option");
+        option.value = model;
+        option.textContent = model === settings.defaultModel ? `${model} (detected cheap model)` : model;
+        return option;
+      }));
+      select.value = selected;
+      select.disabled = consultPeerBusy || settings.available !== true || !models.length;
+      const modelStatus = document.getElementById("consult-peer-model-status");
+      if (consultPeerModelPending) setMessage(modelStatus, "Saving peer model…");
+      else if (consultPeerModelMessage) setMessage(modelStatus, consultPeerModelMessage.text, consultPeerModelMessage.kind);
+      else if (settings.available !== true) setMessage(modelStatus, "Peer model settings are unavailable.", "error");
+      else if (!selected) setMessage(modelStatus, "No peer model is selected. Log in to ChatGPT or Copilot for automatic selection, or select a model explicitly.", "error");
+      else setMessage(modelStatus, `Peer model: ${selected}${settings.model ? "" : " (detected automatically)"}.`, "success");
+      const promptSettings = status.promptSettings || {};
+      const promptBox = document.getElementById("consult-peer-prompt");
+      if (!consultPeerPromptEdited) promptBox.value = typeof promptSettings.prompt === "string" ? promptSettings.prompt : "";
+      for (const id of ["consult-peer-prompt", "consult-peer-prompt-save", "consult-peer-prompt-reset"]) {
+        document.getElementById(id).disabled = consultPeerBusy || promptSettings.available !== true;
+      }
+      const promptStatus = document.getElementById("consult-peer-prompt-status");
+      if (consultPeerPromptMessage) setMessage(promptStatus, consultPeerPromptMessage.text, consultPeerPromptMessage.kind);
+      else if (promptSettings.available !== true) setMessage(promptStatus, "Prompt settings are unavailable.", "error");
+      else setMessage(promptStatus, `Prompt: ${promptSettings.customPrompt ? "custom" : "default"}${consultPeerPromptEdited ? " (unsaved changes)" : ""}.`, "");
+      const retention = status.retention || {};
+      const retentionSelect = document.getElementById("consult-peer-retention");
+      const retentionOptions = Array.isArray(retention.retentionOptions) ? retention.retentionOptions.filter((days) => Number.isSafeInteger(days) && days >= 0) : [];
+      retentionSelect.replaceChildren(...retentionOptions.map((days) => {
+        const option = document.createElement("option");
+        option.value = String(days);
+        option.textContent = days ? `${days} days without a new round` : "Never (keep the 50 newest sessions)";
+        return option;
+      }));
+      retentionSelect.value = String(retention.retentionDays ?? "");
+      retentionSelect.disabled = consultPeerBusy || retention.available !== true || !retentionOptions.length;
+      const retentionStatus = document.getElementById("consult-peer-retention-status");
+      if (consultPeerRetentionMessage) setMessage(retentionStatus, consultPeerRetentionMessage.text, consultPeerRetentionMessage.kind);
+      else if (retention.available !== true) setMessage(retentionStatus, "Retention settings are unavailable.", "error");
+      else setMessage(retentionStatus, "Checked at proxy start, every hour and when you change this. At most 50 sessions are kept either way.", "");
+      if (consultPeerBusy && consultPeerWanted !== null) setMessage(element, "Saving…");
+      else if (consultPeerMessage) setMessage(element, consultPeerMessage.text, consultPeerMessage.kind);
+      else if (status.enabled) setMessage(element, "On. The consult-peer MCP server is registered. Start a new Claude session to use it.", "success");
+      else if (status.state === "conflict" || status.state === "unavailable") setMessage(element, status.reason || "Peer Consult is unavailable.", "error");
+      else setMessage(element, "Off.", "");
+    }
+    async function saveConsultPeer(path, body, apply, onSuccess, onError) {
+      if (consultPeerBusy) return;
+      consultPeerBusy = true;
+      renderConsultPeer(lastConsultPeer);
+      try {
+        const result = await apiRequest(path, { method: "POST", body: JSON.stringify(body) });
+        apply(result);
+        onSuccess(result);
+      } catch (error) { onError(error); }
+      consultPeerBusy = false;
+      consultPeerWanted = null;
+      consultPeerModelPending = null;
+      renderConsultPeer(lastConsultPeer);
+      await refreshStatus();
+    }
+    function configureConsultPeer() {
+      const toggle = document.getElementById("consult-peer-enabled");
+      if (consultPeerBusy || toggle.disabled) return;
+      const wanted = toggle.checked;
+      consultPeerWanted = wanted; consultPeerMessage = null;
+      return saveConsultPeer("/api/auth/consult-peer/configure", { enabled: wanted }, (result) => {
+        if (result.ok !== true || result.enabled !== wanted) throw new Error("Peer Consult could not be configured.");
+      }, (result) => {
+        consultPeerMessage = { text: wanted
+          ? (result.replaced ? "On. Replaced the previous consult-peer entry (a backup of the previous config was kept). Start a new Claude session to use it." : "On. Start a new Claude session to use consult_peer.")
+          : "Off. The consult-peer entry was removed from your Claude config; saved discussions were kept.", kind: "success" };
+      }, (error) => { consultPeerMessage = { text: error.message || "Peer Consult could not be configured.", kind: "error" }; });
+    }
+    function saveConsultPeerModel(model) {
+      consultPeerModelPending = model; consultPeerModelMessage = null;
+      return saveConsultPeer("/api/auth/consult-peer/models/configure", { model }, (result) => {
+        if (result.success !== true || !result.modelSettings) throw new Error("Peer model was not saved.");
+        lastConsultPeer = { ...lastConsultPeer, modelSettings: result.modelSettings };
+      }, () => { consultPeerModelMessage = { text: "Peer model saved. Applies to the next consultation without restarting the proxy.", kind: "success" }; },
+      (error) => { consultPeerModelMessage = { text: error.message || "Peer model could not be saved.", kind: "error" }; });
+    }
+    function saveConsultPeerPrompt(prompt) {
+      consultPeerPromptMessage = null;
+      return saveConsultPeer("/api/auth/consult-peer/prompt/configure", { prompt }, (result) => {
+        if (result.success !== true || !result.promptSettings) throw new Error("Prompt was not saved.");
+        lastConsultPeer = { ...lastConsultPeer, promptSettings: result.promptSettings };
+        consultPeerPromptEdited = false;
+      }, (result) => {
+        consultPeerPromptMessage = { text: prompt === null || !result.promptSettings.customPrompt ? "Built-in prompt restored." : "Prompt saved. Applies to the next consultation.", kind: "success" };
+      }, (error) => { consultPeerPromptMessage = { text: error.message || "Prompt could not be saved.", kind: "error" }; });
+    }
+    function saveConsultPeerRetention(retentionDays) {
+      consultPeerRetentionMessage = null;
+      return saveConsultPeer("/api/auth/consult-peer/retention/configure", { retentionDays }, (result) => {
+        if (result.success !== true || !result.retention) throw new Error("Retention period was not saved.");
+        lastConsultPeer = { ...lastConsultPeer, retention: result.retention };
+      }, () => { consultPeerRetentionMessage = { text: "Retention period saved; older discussions were cleaned up.", kind: "success" }; },
+      (error) => { consultPeerRetentionMessage = { text: error.message || "Retention period could not be saved.", kind: "error" }; });
+    }
+    document.getElementById("consult-peer-enabled").addEventListener("change", configureConsultPeer);
+    document.getElementById("consult-peer-model").addEventListener("change", () => {
+      const select = document.getElementById("consult-peer-model");
+      if (select.disabled || consultPeerBusy) return;
+      if (!lastConsultPeer?.modelSettings?.models?.includes(select.value)) { renderConsultPeer(lastConsultPeer || {}); return; }
+      return saveConsultPeerModel(select.value);
+    });
+    document.getElementById("consult-peer-prompt").addEventListener("input", () => { consultPeerPromptEdited = true; consultPeerPromptMessage = null; });
+    document.getElementById("consult-peer-prompt-save").addEventListener("click", () =>
+      saveConsultPeerPrompt(document.getElementById("consult-peer-prompt").value));
+    document.getElementById("consult-peer-prompt-reset").addEventListener("click", () => {
+      if (window.confirm("Restore the built-in peer prompt? Your custom prompt will be discarded.")) { consultPeerPromptEdited = false; saveConsultPeerPrompt(null); }
+    });
+    document.getElementById("consult-peer-retention").addEventListener("change", () =>
+      saveConsultPeerRetention(Number(document.getElementById("consult-peer-retention").value)));
+
+    let selectedConsult = null;
+    let consultsLive = false;
+    let consultTimer = null;
+    let consultThinkingOpen = true;
+    function renderConsults(data) {
+      const sessions = Array.isArray(data.sessions) ? data.sessions : [];
+      consultsLive = sessions.some((entry) => entry.live === true);
+      document.getElementById("consult-list").replaceChildren(...sessions.map((entry) => {
+        const item = document.createElement("li");
+        const button = document.createElement("button");
+        button.type = "button";
+        button.setAttribute("aria-current", String(entry.id === selectedConsult));
+        const strong = document.createElement("strong");
+        strong.textContent = String(entry.lastTopic || entry.id.slice(0, 12));
+        const meta = document.createElement("span");
+        meta.textContent = [entry.live ? "● Live" : "", `${entry.topics || 0} topic${entry.topics === 1 ? "" : "s"}`, `${entry.rounds || 0} round${entry.rounds === 1 ? "" : "s"}`,
+          Number.isFinite(entry.updatedAt) ? new Date(entry.updatedAt).toLocaleString() : ""].filter(Boolean).join(" · ");
+        button.append(strong, meta);
+        button.addEventListener("click", () => loadConsult(entry));
+        item.appendChild(button);
+        return item;
+      }));
+      setMessage(document.getElementById("consults-status"), `${sessions.length} session${sessions.length === 1 ? "" : "s"} with discussions.`);
+    }
+    async function refreshConsults() {
+      try { renderConsults(await apiRequest("/api/auth/consultations")); }
+      catch (error) { setMessage(document.getElementById("consults-status"), error.message || "Consultations are unavailable.", "error"); }
+    }
+    // Poll every second while a round runs, every 5 seconds otherwise; stop when the tab is hidden.
+    function scheduleConsultRefresh() {
+      window.clearTimeout(consultTimer);
+      consultTimer = null;
+      if (document.getElementById("panel-consults").hidden) return;
+      consultTimer = window.setTimeout(async () => {
+        consultTimer = null;
+        if (document.hidden) { scheduleConsultRefresh(); return; }
+        await refreshConsults();
+        if (selectedConsult) await loadConsult({ id: selectedConsult }, true);
+        else scheduleConsultRefresh();
+      }, consultsLive ? 1000 : 5000);
+    }
+    function renderTurn(turn) {
+      const block = document.createElement("article");
+      block.className = "consult-turn";
+      const heading = document.createElement("h3");
+      heading.textContent = `${turn.topic} · round ${turn.round}/3 · ${turn.model}${Number.isFinite(turn.at) ? " · " + new Date(turn.at).toLocaleString() : ""}`;
+      const question = document.createElement("pre");
+      question.textContent = `Claude:\n${turn.message}`;
+      const answer = document.createElement("pre");
+      answer.textContent = `Peer:\n${turn.reply}`;
+      block.append(heading, question, answer);
+      return block;
+    }
+    function renderLiveTurn(current) {
+      const block = document.createElement("article");
+      block.className = "consult-turn consult-live";
+      const heading = document.createElement("h3");
+      const seconds = Number.isFinite(current.startedAt) ? Math.round((Date.now() - current.startedAt) / 1000) : 0;
+      heading.textContent = `${current.topic} · round ${current.round}/3 · ${current.model} · ${seconds}s`;
+      const question = document.createElement("pre");
+      question.textContent = `Claude:\n${current.message}`;
+      const details = document.createElement("details");
+      details.open = consultThinkingOpen;
+      details.addEventListener("toggle", () => { consultThinkingOpen = details.open; });
+      const summary = document.createElement("summary");
+      summary.textContent = `Peer thinking (${(current.thinking || "").length} chars; display only, never sent to Claude)`;
+      const thinking = document.createElement("pre");
+      thinking.textContent = current.thinking || "(no thinking streamed yet)";
+      details.append(summary, thinking);
+      const answer = document.createElement("pre");
+      answer.textContent = `Peer:\n${current.reply || "…"}`;
+      block.append(heading, question, details, answer);
+      return block;
+    }
+    async function loadConsult(entry, polling = false) {
+      selectedConsult = entry.id;
+      const meta = document.getElementById("consult-meta");
+      const view = document.getElementById("consult-turns");
+      if (!polling) {
+        refreshConsults();
+        setMessage(meta, "Loading discussion…");
+        view.replaceChildren();
+      }
+      try {
+        const record = await apiRequest(`/api/auth/consultations/${encodeURIComponent(entry.id)}`, { timeoutMs: 60000 });
+        if (selectedConsult !== entry.id) return;
+        const turns = Array.isArray(record.turns) ? record.turns : [];
+        // Follow new output only when the reader is already at the bottom.
+        const pinned = view.scrollHeight - view.scrollTop - view.clientHeight < 40;
+        const scrolls = [...view.querySelectorAll("pre")].map((element) => element.scrollTop);
+        view.replaceChildren(...turns.map(renderTurn));
+        if (record.live) view.appendChild(renderLiveTurn(record.live));
+        [...view.querySelectorAll("pre")].forEach((element, index) => { if (scrolls[index] !== undefined) element.scrollTop = scrolls[index]; });
+        if (pinned) view.scrollTop = view.scrollHeight;
+        setMessage(meta, `${turns.length} round${turns.length === 1 ? "" : "s"}${record.live ? " · a round is in progress (updates every second)" : ""}.`);
+      } catch (error) {
+        if (selectedConsult === entry.id && !polling) setMessage(meta, error.message || "Unable to load this discussion.", "error");
+      }
+      scheduleConsultRefresh();
+    }
+    async function clearConsults() {
+      const button = document.getElementById("consults-clear");
+      if (button.disabled || !window.confirm("Delete all saved peer consultations? This cannot be undone.")) return;
+      button.disabled = true;
+      try {
+        const result = await apiRequest("/api/auth/consultations/clear", { method: "POST", body: "{}" });
+        selectedConsult = null;
+        document.getElementById("consult-turns").replaceChildren();
+        setMessage(document.getElementById("consult-meta"), "Select a session to load its discussion.");
+        await refreshConsults();
+        setMessage(document.getElementById("consults-status"), `Deleted ${result.removed || 0} session${result.removed === 1 ? "" : "s"}.`, "success");
+      } catch (error) {
+        setMessage(document.getElementById("consults-status"), error.message || "Unable to delete consultations.", "error");
+      } finally {
+        button.disabled = false;
+      }
+    }
+    document.getElementById("consults-refresh").addEventListener("click", refreshConsults);
+    document.getElementById("consults-clear").addEventListener("click", clearConsults);
+
     document.getElementById("snapshots-refresh").addEventListener("click", refreshSnapshots);
     document.getElementById("snapshots-clear").addEventListener("click", clearSnapshots);
 
-    for (const name of ["settings", "cache", "sessions"]) if (window.location.hash === "#" + name) selectTab(name);
+    for (const name of ["settings", "cache", "sessions", "consults"]) if (window.location.hash === "#" + name) selectTab(name);
     refreshStatus();
   </script>
 </body>
