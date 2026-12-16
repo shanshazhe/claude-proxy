@@ -307,3 +307,25 @@ test("effort turns on adaptive thinking only for API-key providers", async () =>
   assert.deepEqual(sent.map((body) => body.thinking), [{ type: "adaptive" }, undefined, undefined, undefined]);
   assert.deepEqual(sent.map((body) => body.output_config), [{ effort: "high" }, { effort: "high" }, { effort: "high" }, undefined]);
 });
+
+test("a deadline that fires during route lookup never dispatches the request", async () => {
+  let release;
+  const lookup = new Promise((resolve) => { release = resolve; });
+  const sent = [];
+  const model = createSummaryModel({ getAvailableModels: async () => { await lookup; return { data: [{ id: "gpt-6.2-sol", api: "openai-responses" }] }; },
+    requestModelImpl: async (body) => { sent.push(body); return { content: [{ type: "text", text: "late" }] }; } });
+  const pending = model.complete({ system: "s", input: "q", model: "gpt-6.2-sol", timeoutMs: 20 });
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  release();
+  assert.equal(await pending, null);
+  assert.equal(sent.length, 0);
+});
+
+test("review never runs on a peer whose route lacks tools, even if the model changed after the HTTP check", async () => {
+  const sent = [];
+  const model = createSummaryModel({ getAvailableModels: async () => ({ data: [{ id: "nvidia/no-tools", api: "openai-completions", owned_by: "nvidia", supports_tools: false }] }),
+    requestModelImpl: async (body) => { sent.push(body); return { content: [{ type: "text", text: "prose without reading" }] }; } });
+  const review = { available: () => true, open: async () => async () => "file" };
+  assert.equal(await model.complete({ system: "s", input: [{ role: "user", content: "q" }], model: "nvidia/no-tools", cacheKey: "k", review }), null);
+  assert.equal(sent.length, 0);
+});

@@ -39,7 +39,7 @@ const TOOL = {
       message: { type: "string", description: "Self-contained context and question for the peer (it sees nothing else from your session)." },
       reviewRoot: { type: "string", description: "Optional absolute Git repository root for an explicitly requested read-only code review: the peer can then read tracked, staged files with read-only tools. Requires the gateway's read-only review setting. Omit for ordinary discussions." },
       effort: { type: "string", enum: ["low", "medium", "high", "xhigh", "max"],
-        description: "Optional peer reasoning effort; omit for the model default. low for quick checks, high for design trade-offs or hard bugs, xhigh/max only for exceptionally hard problems (slower and costlier). The gateway lowers it to what the peer model supports." }
+        description: "Optional peer reasoning effort; omit for the model default. low for quick checks, high for design trade-offs or hard bugs, xhigh/max only for exceptionally hard problems (slower and costlier). GPT lowers it to a supported level; API-key providers also turn thinking on; Copilot Claude receives it unchanged, so prefer low/medium/high there; NVIDIA-hosted peers ignore it." }
     },
     required: ["topic", "message"]
   }
