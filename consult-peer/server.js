@@ -14,7 +14,7 @@ const INSTRUCTIONS = [
   "consult_peer gives you a second opinion from a different model. Call it on your own initiative, without waiting to be asked,",
   "whenever a task is genuinely hard: before committing to a non-obvious design, after an approach has failed twice,",
   "when you cannot find a bug's cause, or before a risky multi-file change. Put the goal, your plan or diagnosis, relevant code",
-  "and errors in the message, since the peer sees nothing else. Then judge its advice yourself and adopt only what holds up:",
+  "and errors in the message, since ordinary consultations have no repository access. Then judge its advice yourself and adopt only what holds up:",
   "each adopted point needs concrete evidence, and points based on assumptions that do not apply to your language or runtime must be rejected."
 ].join(" ");
 const TOOL = {
@@ -23,7 +23,7 @@ const TOOL = {
     "Discuss a hard problem with a different AI model acting as a peer reviewer, then continue the task yourself using its feedback.",
     "Use it whenever you are genuinely unsure, not only before starting: design trade-offs, an approach that keeps failing,",
     "a bug whose cause you cannot pin down, or a risky multi-file change. Do not use it for routine steps.",
-    "The peer cannot see the repository or run anything: in message, state the goal, your current plan or diagnosis,",
+    "Unless reviewRoot is set, the peer cannot see the repository or run anything: in message, state the goal, your current plan or diagnosis,",
     "the relevant code excerpts, error output and constraints, and the specific question.",
     "Each call is one round; to answer the peer's critique, call again with the same topic (at most 3 rounds per topic).",
     "The peer can be wrong, lacks your context and may contradict facts you have verified: never adopt its advice unconditionally.",
@@ -36,7 +36,10 @@ const TOOL = {
     type: "object",
     properties: {
       topic: { type: "string", description: "Short name of the problem; reuse it exactly to continue the same discussion." },
-      message: { type: "string", description: "Self-contained context and question for the peer (it sees nothing else from your session)." }
+      message: { type: "string", description: "Self-contained context and question for the peer (it sees nothing else from your session)." },
+      reviewRoot: { type: "string", description: "Optional absolute Git repository root for an explicitly requested read-only code review: the peer can then read tracked, staged files with read-only tools. Requires the gateway's read-only review setting. Omit for ordinary discussions." },
+      effort: { type: "string", enum: ["low", "medium", "high", "xhigh", "max"],
+        description: "Optional peer reasoning effort; omit for the model default. low for quick checks, high for design trade-offs or hard bugs, xhigh/max only for exceptionally hard problems (slower and costlier). The gateway lowers it to what the peer model supports." }
     },
     required: ["topic", "message"]
   }
@@ -48,7 +51,7 @@ const PROGRESS_TAIL_CHARS = 240;
 
 function consult(args, progressToken) {
   return new Promise((resolve) => {
-    const body = JSON.stringify({ session: SESSION, topic: args?.topic, message: args?.message });
+    const body = JSON.stringify({ session: SESSION, topic: args?.topic, message: args?.message, reviewRoot: args?.reviewRoot, effort: args?.effort });
     const started = Date.now();
     let thinking = "";
     let count = 0;

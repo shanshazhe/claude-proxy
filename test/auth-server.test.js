@@ -815,7 +815,16 @@ test("Peer Consult toggle, model and consultation APIs require the page guards a
   let custom = null;
   const consultPrompt = { getStatus: () => ({ prompt: custom || "default", customPrompt: custom !== null }),
     configure: (prompt) => { custom = prompt; return { prompt: custom || "default", customPrompt: custom !== null }; } };
-  const { port, api } = await fixture(t, { consultPeer, consultPeerModels, consultations, consultRetention, consultPrompt });
+  let reviewEnabled = false;
+  const consultReview = { getStatus: () => reviewEnabled, configure: (value) => { reviewEnabled = value; return value; } };
+  const { port, api } = await fixture(t, { consultPeer, consultPeerModels, consultations, consultRetention, consultPrompt, consultReview });
+  const reviewPost = (body, headers) => api("/api/auth/consult-peer/review/configure", { method: "POST", body: JSON.stringify(body), headers });
+  assert.equal((await reviewPost({ enabled: "yes" })).status, 400);
+  assert.equal((await reviewPost({ enabled: true, extra: 1 })).status, 400);
+  assert.equal((await reviewPost({ enabled: true }, { Origin: "http://evil.test" })).status, 403);
+  assert.equal(reviewEnabled, false);
+  assert.equal(JSON.parse((await reviewPost({ enabled: true })).text).reviewEnabled, true);
+  assert.equal(JSON.parse((await api("/api/auth/status")).text).consultPeer.reviewEnabled, true);
   const promptPost = (body) => api("/api/auth/consult-peer/prompt/configure", { method: "POST", body: JSON.stringify(body) });
   assert.equal((await promptPost({ prompt: 3 })).status, 400);
   assert.equal((await promptPost({ prompt: "x", extra: 1 })).status, 400);

@@ -29,6 +29,7 @@ const { createSavingsStats } = require("../lib/savings-stats");
 const { createRequestSnapshots } = require("../lib/request-snapshots");
 const { createConsultPeer, SYSTEM_PROMPT: DEFAULT_CONSULT_PROMPT } = require("../lib/consult-peer");
 const { createConsultPeerInstaller } = require("../lib/consult-peer-install");
+const { resolveReviewRoot, createIndexReview } = require("../lib/peer-review-workspace");
 
 const PORT = 8082;
 // As a macOS service, start with a fresh log once it has passed 4 MiB; otherwise launchd keeps appending.
@@ -207,9 +208,29 @@ async function handleConsultRequest(req, res) {
   let result;
   try {
     const input = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-    const pending = consultPeer.consult(input, progress ? { onThinking: (thinking) => {
+    // 只读代码审查：开关必须已开启，reviewRoot 必须是本用户拥有的 Git 仓库根目录；工具只读取 index 快照。
+    let review;
+    if (typeof input?.reviewRoot === "string") {
+      if (onlineSummary.getStatus().consultPeerReview !== true) {
+        res.writeHead(403, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "Read-only code review is off in Peer Consult settings" }));
+        return;
+      }
+      let root;
+      try { root = resolveReviewRoot(input.reviewRoot); }
+      catch (_) { throw Object.assign(new Error("Use an absolute Git repository root for code review"), { status: 400 }); }
+      review = {
+        scope: root,
+        available: () => {
+          const settings = onlineSummary.getStatus();
+          return settings.consultPeer === true && settings.consultPeerReview === true;
+        },
+        open: (signal) => createIndexReview({ root, signal })
+      };
+    }
+    const pending = consultPeer.consult(input, { review, ...(progress ? { onThinking: (thinking) => {
       if (!res.writableEnded && !res.destroyed && typeof thinking === "string" && thinking) res.write(JSON.stringify({ thinking }) + "\n");
-    } } : {});
+    } } : {}) });
     if (progress) res.writeHead(200, { "Content-Type": "application/x-ndjson" });
     result = await pending;
   } catch (error) {
@@ -709,6 +730,10 @@ const authRouter = createAuthRouter({
   consultPeer: createConsultPeerInstaller({ configRoot: getClaudeConfigRoot(), port: PORT }),
   consultPeerModels: createConsultPeerModelSettings({ getDefaultModel: summaryModel.getDefaultModel, listModels: summaryModel.listConsultModels }),
   consultations: consultPeer,
+  consultReview: {
+    getStatus: () => onlineSummary.getStatus().consultPeerReview === true,
+    configure: (enabled) => { setGatewayFeatures({ consultPeerReview: enabled }); return enabled; }
+  },
   consultPrompt: {
     getStatus: consultPromptStatus,
     // 与内置提示词相同的文本按恢复默认处理，不保存副本。

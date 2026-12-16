@@ -205,3 +205,36 @@ test("exposes the in-progress round live and drops it, thinking included, once t
   assert.doesNotMatch(JSON.stringify(after), /weighing options/);
   assert.equal(peer.list().sessions[0].live, false);
 });
+
+test("read-only review needs an explicit peer model, uses a repository-scoped history and the review prompt", async () => {
+  const review = { scope: "/repo", available: () => true };
+  const automatic = setup({ getModel: () => null });
+  assert.match((await automatic.peer.consult({ session: SESSION, topic: "r", message: "m" }, { review })).text, /explicitly selected peer model/);
+  assert.equal(automatic.calls.length, 0);
+  const { root, calls, peer } = setup();
+  const result = await peer.consult({ session: SESSION, topic: "r", message: "m", effort: "low" }, { review });
+  assert.equal(calls[0].review, review);
+  assert.equal(calls[0].effort, "low");
+  assert.ok(!calls[0].system.includes("You cannot see the repository"));
+  assert.match(calls[0].system, /Review the supplied Git index/);
+  assert.match(result.text, /sees only the allowed Git index snapshot/);
+  const scoped = crypto.createHash("sha256").update(JSON.stringify([id, "/repo"])).digest("hex");
+  assert.deepEqual(fs.readdirSync(root), [`${scoped}.json`]);
+  assert.throws(() => peer.consult({ session: SESSION, topic: "r", message: "m", reviewRoot: "/repo" }), /Invalid review directory/);
+  const off = setup();
+  assert.match((await off.peer.consult({ session: SESSION, topic: "r", message: "m" }, { review: { scope: "/repo", available: () => false } })).text, /off in Peer Consult settings/);
+});
+
+test("requested effort is validated, forwarded and recorded without changing message bytes", async () => {
+  const { root, calls, peer } = setup();
+  await peer.consult({ session: SESSION, topic: "effort", message: "Q1", effort: "high" });
+  await peer.consult({ session: SESSION, topic: "effort", message: "Q2" });
+  assert.equal(calls[0].effort, "high");
+  assert.equal("effort" in calls[1], false);
+  assert.ok(!JSON.stringify(calls[1].input).includes("high"));
+  const saved = JSON.parse(fs.readFileSync(path.join(root, `${id}.json`), "utf8"));
+  assert.deepEqual(saved.turns.map((turn) => turn.effort), ["high", undefined]);
+  for (const effort of [null, "extreme", 3]) {
+    assert.throws(() => peer.consult({ session: SESSION, topic: "effort", message: "Q", effort }), /effort must be one of/);
+  }
+});

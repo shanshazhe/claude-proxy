@@ -219,3 +219,25 @@ test("changing an already-loaded schema invalidates replay of subsequent turns",
   assert.ok(createReplayReader(next, auth)(index));
   assert.equal(createReplayReader({ ...next, tools: [deferredFetch("integer")] }, auth)(index), undefined);
 });
+
+test("carrier-only replay keeps native reasoning for the next step without writing the shared cache", async () => {
+  const replayed = async (session, extra, keepCarrier) => {
+    const body = request(session);
+    const answer = await requestGpt(body, options(extra));
+    const carrier = answer.content.find((block) => block.type === "thinking");
+    assert.ok(carrier?.signature, "carrier present");
+    const content = keepCarrier ? answer.content : answer.content.filter((block) => block !== carrier);
+    const stats = [];
+    await requestGpt(continueWith(body, { content }), options({ onCacheUsage: (usage) => stats.push(usage), fetchImpl: async (_, init) => {
+      const input = payloadOf(init).input;
+      if (keepCarrier) assert.deepEqual(input.slice(1, 4), output);
+      return sse(eventsFor());
+    } }));
+    return stats[0].replayed_assistant_turns;
+  };
+  // 默认写入共享缓存：去掉 carrier 也能从缓存重放。
+  assert.equal(await replayed("carrier-default", {}, false), 1);
+  // replayCache: false 不写缓存，只能靠 carrier 重放。
+  assert.equal(await replayed("carrier-only", { replayCache: false }, false), 0);
+  assert.equal(await replayed("carrier-only-kept", { replayCache: false }, true), 1);
+});

@@ -239,3 +239,49 @@ test("consult completions use the chosen model, multi-turn input, cache hints an
   assert.equal(requests[1].options.onEvent, undefined);
   assert.deepEqual(await model.listConsultModels(), ["claude-haiku-5.5", "gpt-6-luna", "nvidia/test"]);
 });
+
+test("peer review runs one Anthropic-format tool loop, replays assistant blocks verbatim and keeps the shared replay cache untouched", async () => {
+  const requests = [];
+  const executed = [];
+  const firstContent = [
+    { type: "text", text: "Inspecting." },
+    { type: "tool_use", id: "call_a", name: "read", input: { path: "a.js" } },
+    { type: "tool_use", id: "call_b", name: "grep", input: { pattern: "x" } },
+    { type: "thinking", thinking: "", signature: "carrier-from-gpt" }
+  ];
+  const model = createSummaryModel({ getAvailableModels: async () => ({ data: [] }),
+    requestModelImpl: async (body, options) => {
+      requests.push({ body: structuredClone(body), options });
+      return requests.length === 1 ? { content: firstContent, stop_reason: "tool_use" } : { content: [{ type: "text", text: "Review complete" }], stop_reason: "end_turn" };
+    } });
+  const review = { available: () => true, open: async () => async (name, args) => { executed.push([name, args]); return `${name} output`; } };
+  assert.deepEqual(await model.complete({ system: "s", input: [{ role: "user", content: "check" }], model: "gpt-6.2-sol", cacheKey: "k".repeat(64), review, effort: "high" }),
+    { model: "gpt-6.2-sol", text: "Review complete" });
+  assert.deepEqual(executed, [["read", { path: "a.js" }], ["grep", { pattern: "x" }]]);
+  assert.equal(requests.length, 2);
+  for (const { body, options } of requests) {
+    assert.deepEqual(body.tools.map((tool) => tool.name), ["read", "grep", "find", "ls"]);
+    assert.deepEqual(body.output_config, { effort: "high" });
+    assert.equal(options.remember, true);
+    assert.equal(options.replayCache, false);
+  }
+  const [assistant, results] = requests[1].body.messages.slice(-2);
+  assert.deepEqual(assistant, { role: "assistant", content: firstContent });
+  assert.deepEqual(results.content, [
+    { type: "tool_result", tool_use_id: "call_a", content: "read output" },
+    { type: "tool_result", tool_use_id: "call_b", content: "grep output", cache_control: { type: "ephemeral" } }]);
+});
+
+test("peer review requires an explicit model and conversation, and plain calls send no tools, effort or replay", async () => {
+  const requests = [];
+  const model = createSummaryModel({ getAvailableModels: async () => ({ data: [] }),
+    requestModelImpl: async (body, options) => { requests.push({ body, options }); return { content: [{ type: "text", text: "ok" }] }; } });
+  const review = { available: () => true, open: async () => assert.fail("not opened") };
+  assert.equal(await model.complete({ system: "s", input: [{ role: "user", content: "q" }], cacheKey: "k", review }), null);
+  assert.equal(await model.complete({ system: "s", input: [{ role: "user", content: "q" }], model: "gpt-6.2-sol", review }), null);
+  assert.equal(requests.length, 0);
+  await model.complete({ system: "s", input: [{ role: "user", content: "q" }], model: "gpt-6.2-sol", cacheKey: "k" });
+  assert.equal("tools" in requests[0].body, false);
+  assert.equal("output_config" in requests[0].body, false);
+  assert.equal(requests[0].options.remember, false);
+});

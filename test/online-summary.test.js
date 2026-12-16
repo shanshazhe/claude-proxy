@@ -52,7 +52,7 @@ test("feature toggle defaults on in user HOME, CLI preserves other fields, and r
   const modulePath = path.resolve(__dirname, "../lib/online-summary");
   const scriptPath = path.resolve(__dirname, "../scripts/toggle-online-summary.js");
   const read = () => JSON.parse(execFileSync(process.execPath, ["-e", `const p = require(${JSON.stringify(modulePath)}); console.log(JSON.stringify({file:p.getFeatureConfigPath(),status:p.createOnlineSummary().getStatus()}));`], { cwd: home, env, encoding: "utf8" }));
-  assert.deepEqual(read(), { file: filename, status: { onlineSummary: true, summaryModel: null, summaryThreshold: 8192, summaryPrompt: null, archiveRetentionDays: 30, projectMemory: null, claudeLauncher: null, requestSnapshots: false, consultPeer: false, consultPeerModel: null, consultPeerPrompt: null, consultRetentionDays: 30 } });
+  assert.deepEqual(read(), { file: filename, status: { onlineSummary: true, summaryModel: null, summaryThreshold: 8192, summaryPrompt: null, archiveRetentionDays: 30, projectMemory: null, claudeLauncher: null, requestSnapshots: false, consultPeer: false, consultPeerReview: false, consultPeerModel: null, consultPeerPrompt: null, consultRetentionDays: 30 } });
   execFileSync(process.execPath, [scriptPath, "status"], { cwd: home, env });
   assert.equal(fs.existsSync(path.dirname(filename)), false);
   fs.mkdirSync(path.dirname(filename), { mode: 0o700 });
@@ -342,7 +342,7 @@ test("summary model selection persists, is validated and can return to automatic
   assert.equal(fs.existsSync(filename), false);
   assert.deepEqual(await settings.configure({ summaryModel: "claude-haiku-5.5" }), { enabled: true, model: "claude-haiku-5.5", defaultModel: "gpt-6-luna", models, threshold: 8192, thresholds, ...prompts });
   await settings.configure({ onlineSummary: false, summaryThreshold: 8192 });
-  assert.deepEqual(getStatus(filename), { onlineSummary: false, summaryModel: "claude-haiku-5.5", summaryThreshold: 8192, summaryPrompt: null, archiveRetentionDays: 30, projectMemory: null, claudeLauncher: null, requestSnapshots: false, consultPeer: false, consultPeerModel: null, consultPeerPrompt: null, consultRetentionDays: 30 });
+  assert.deepEqual(getStatus(filename), { onlineSummary: false, summaryModel: "claude-haiku-5.5", summaryThreshold: 8192, summaryPrompt: null, archiveRetentionDays: 30, projectMemory: null, claudeLauncher: null, requestSnapshots: false, consultPeer: false, consultPeerReview: false, consultPeerModel: null, consultPeerPrompt: null, consultRetentionDays: 30 });
   await assert.rejects(settings.configure({ summaryThreshold: 1000 }), { code: "INVALID_SUMMARY_THRESHOLD" });
   await assert.rejects(settings.configure({ summaryModel: "not-listed" }), { code: "UNKNOWN_SUMMARY_MODEL" });
   assert.equal(getStatus(filename).summaryModel, "claude-haiku-5.5");
@@ -353,7 +353,7 @@ test("summary model selection persists, is validated and can return to automatic
   assert.throws(() => setFeatures({ onlineSummary: "yes" }, filename));
   assert.throws(() => setFeatures({ summaryModel: "bad model id" }, filename));
   fs.writeFileSync(filename, JSON.stringify({ version: 1, summaryModel: "bad model id", summaryThreshold: 5000 }));
-  assert.deepEqual(getStatus(filename), { onlineSummary: true, summaryModel: null, summaryThreshold: 8192, summaryPrompt: null, archiveRetentionDays: 30, projectMemory: null, claudeLauncher: null, requestSnapshots: false, consultPeer: false, consultPeerModel: null, consultPeerPrompt: null, consultRetentionDays: 30 });
+  assert.deepEqual(getStatus(filename), { onlineSummary: true, summaryModel: null, summaryThreshold: 8192, summaryPrompt: null, archiveRetentionDays: 30, projectMemory: null, claudeLauncher: null, requestSnapshots: false, consultPeer: false, consultPeerReview: false, consultPeerModel: null, consultPeerPrompt: null, consultRetentionDays: 30 });
   assert.equal(fs.existsSync(path.join(home, "other-cli-root")), false);
 });
 
@@ -596,7 +596,7 @@ for (const operation of ["getStatus", "setFeatures"]) {
     assert.equal(stat.isSymbolicLink(), true);
     if (operation === "getStatus") {
       assert.deepEqual(getStatus(filename, fsImpl), { onlineSummary: false, summaryModel: null, summaryThreshold: 8192,
-        summaryPrompt: null, archiveRetentionDays: 0, projectMemory: false, claudeLauncher: false, requestSnapshots: false, consultPeer: false, consultPeerModel: null, consultPeerPrompt: null, consultRetentionDays: 0 });
+        summaryPrompt: null, archiveRetentionDays: 0, projectMemory: false, claudeLauncher: false, requestSnapshots: false, consultPeer: false, consultPeerReview: false, consultPeerModel: null, consultPeerPrompt: null, consultRetentionDays: 0 });
     } else {
       assert.throws(() => setFeatures({ claudeLauncher: false }, filename, fsImpl), /Unsafe feature configuration file/);
     }
