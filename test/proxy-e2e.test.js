@@ -202,6 +202,11 @@ for (const platform of ["mac", "windows"]) {
     assert.equal(consultOff.status, 200);
     assert.equal(consultOff.cors, undefined);
     assert.match(JSON.parse(consultOff.text).text, /turned off/);
+    const withRoot = (reviewRoot) => JSON.stringify({ session: "session-e2e-1", topic: "t", message: "m", reviewRoot });
+    const reviewOff = await consult({}, withRoot(root));
+    assert.equal(reviewOff.status, 403);
+    assert.match(JSON.parse(reviewOff.text).error, /code review is off/);
+    assert.equal((await consult({}, withRoot(true))).status, 400);
     assert.equal((await fetch(base + "/features")).status, 200);
     const page = await fetch(base + "/login");
     const nonce = (await page.text()).match(/nonce="([a-zA-Z0-9_-]+)"/)[1];

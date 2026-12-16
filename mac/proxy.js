@@ -219,6 +219,10 @@ async function handleConsultRequest(req, res) {
       let root;
       try { root = resolveReviewRoot(input.reviewRoot); }
       catch (_) { throw Object.assign(new Error("Use an absolute Git repository root for code review"), { status: 400 }); }
+      const peerModel = onlineSummary.getStatus().consultPeerModel;
+      if (peerModel && !(await summaryModel.supportsTools(peerModel))) {
+        throw Object.assign(new Error("The selected peer model does not support tools; choose another peer model for code review"), { status: 400 });
+      }
       review = {
         scope: root,
         available: () => {

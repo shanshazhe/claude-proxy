@@ -285,3 +285,25 @@ test("peer review requires an explicit model and conversation, and plain calls s
   assert.equal("output_config" in requests[0].body, false);
   assert.equal(requests[0].options.remember, false);
 });
+
+test("supportsTools reports catalog rows that explicitly lack tool support", async () => {
+  const model = createSummaryModel({ getAvailableModels: async () => ({ data: [
+    { id: "nvidia/no-tools", api: "openai-completions", owned_by: "nvidia", supports_tools: false },
+    { id: "nvidia/tools", api: "openai-completions", owned_by: "nvidia", supports_tools: true },
+    { id: "gpt-6.2-sol", api: "openai-responses" }] }) });
+  assert.equal(await model.supportsTools("nvidia/no-tools"), false);
+  assert.equal(await model.supportsTools("nvidia/tools"), true);
+  assert.equal(await model.supportsTools("gpt-6.2-sol"), true);
+});
+
+test("effort turns on adaptive thinking only for API-key providers", async () => {
+  const sent = [];
+  const model = createSummaryModel({ getAvailableModels: async () => ({ data: [
+    { id: "zai/glm-5.3", api: "openai-completions", owned_by: "zai" }, { id: "gpt-6.2-sol", api: "openai-responses", owned_by: "openai" },
+    { id: "claude-haiku-5.5", api: "anthropic-messages", owned_by: "github-copilot" }] }),
+  requestModelImpl: async (body) => { sent.push(body); return { content: [{ type: "text", text: "ok" }] }; } });
+  for (const id of ["zai/glm-5.3", "gpt-6.2-sol", "claude-haiku-5.5"]) await model.complete({ system: "s", input: "q", model: id, effort: "high" });
+  await model.complete({ system: "s", input: "q", model: "zai/glm-5.3" });
+  assert.deepEqual(sent.map((body) => body.thinking), [{ type: "adaptive" }, undefined, undefined, undefined]);
+  assert.deepEqual(sent.map((body) => body.output_config), [{ effort: "high" }, { effort: "high" }, { effort: "high" }, undefined]);
+});

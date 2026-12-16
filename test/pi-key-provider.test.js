@@ -269,3 +269,32 @@ test("MiniMax tool_choice none uses the Anthropic object form", async () => {
   const { payload } = (await sendMiniMax("minimax", "MiniMax-M3", { tool_choice: { type: "none" } })).calls[0];
   assert.deepEqual(payload.tool_choice, { type: "none" });
 });
+
+test("Peer Consult review runs on GLM through Pi with tools, tool results and a working effort", async () => {
+  const { createSummaryModel } = require("../lib/summary-model");
+  const row = await route("zai", "glm-5.3");
+  const calls = [];
+  const model = createSummaryModel({ getAvailableModels: async () => ({ data: [row] }),
+    requestModelImpl: (body, options) => requestPiModel(body, { ...options, apiKey: "fixture-zai-key", env: {},
+      fetchImpl: async (url, init) => {
+        calls.push(payloadOf(init));
+        return calls.length === 1
+          ? chatSse({ role: "assistant", content: null, tool_calls: [{ index: 0, id: "call_read", type: "function", function: { name: "read", arguments: '{"path":"a.js"}' } }] }, "tool_calls")
+          : chatSse({ role: "assistant", content: "GLM review done" }, "stop");
+      } }) });
+  const executed = [];
+  const review = { available: () => true, open: async () => async (name, args) => { executed.push([name, args]); return "1: const a = 1;"; } };
+  assert.deepEqual(await model.complete({ system: "s", input: [{ role: "user", content: "review" }], model: row.id, cacheKey: "k".repeat(64), review, effort: "high" }),
+    { model: row.id, text: "GLM review done" });
+  assert.deepEqual(executed, [["read", { path: "a.js" }]]);
+  assert.equal(calls.length, 2);
+  for (const payload of calls) {
+    assert.deepEqual(payload.tools.map((tool) => tool.function.name), ["read", "grep", "find", "ls"]);
+    assert.deepEqual(payload.thinking, { type: "enabled", clear_thinking: false });
+    assert.equal(payload.reasoning_effort, "high");
+  }
+  const toolMessage = calls[1].messages.find((message) => message.role === "tool");
+  assert.equal(toolMessage.tool_call_id, "call_read");
+  assert.match(JSON.stringify(toolMessage.content), /const a = 1/);
+  assert.equal(calls[1].messages.find((message) => message.role === "assistant").tool_calls[0].id, "call_read");
+});
