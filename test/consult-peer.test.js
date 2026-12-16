@@ -216,8 +216,8 @@ test("read-only review needs an explicit peer model, uses a repository-scoped hi
   assert.equal(calls[0].review, review);
   assert.equal(calls[0].effort, "low");
   assert.ok(!calls[0].system.includes("You cannot see the repository"));
-  assert.match(calls[0].system, /Review the supplied Git index/);
-  assert.match(result.text, /sees only the allowed Git index snapshot/);
+  assert.match(calls[0].system, /Review the repository files available through the read-only tools/);
+  assert.match(result.text, /sees only the allowed repository files \(working tree\)/);
   const scoped = crypto.createHash("sha256").update(JSON.stringify([id, "/repo"])).digest("hex");
   assert.deepEqual(fs.readdirSync(root), [`${scoped}.json`]);
   assert.throws(() => peer.consult({ session: SESSION, topic: "r", message: "m", reviewRoot: "/repo" }), /Invalid review directory/);
@@ -237,4 +237,12 @@ test("requested effort is validated, forwarded and recorded without changing mes
   for (const effort of [null, "extreme", 3]) {
     assert.throws(() => peer.consult({ session: SESSION, topic: "effort", message: "Q", effort }), /effort must be one of/);
   }
+});
+
+test("reviewSource is validated and only accepted together with reviewRoot", async () => {
+  const { peer } = setup();
+  const review = { scope: "/repo", source: "index", available: () => true };
+  assert.throws(() => peer.consult({ session: SESSION, topic: "r", message: "m", reviewSource: "index" }), /requires reviewRoot/);
+  assert.throws(() => peer.consult({ session: SESSION, topic: "r", message: "m", reviewRoot: "/repo", reviewSource: "disk" }, { review }), /worktree or index/);
+  assert.match((await peer.consult({ session: SESSION, topic: "r", message: "m", reviewRoot: "/repo", reviewSource: "index" }, { review })).text, /\(staged Git index\)/);
 });

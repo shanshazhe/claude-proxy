@@ -37,7 +37,9 @@ const TOOL = {
     properties: {
       topic: { type: "string", description: "Short name of the problem; reuse it exactly to continue the same discussion." },
       message: { type: "string", description: "Self-contained context and question for the peer (it sees nothing else from your session)." },
-      reviewRoot: { type: "string", description: "Optional absolute Git repository root for an explicitly requested read-only code review: the peer can then read tracked, staged files with read-only tools. Requires the gateway's read-only review setting. Omit for ordinary discussions." },
+      reviewRoot: { type: "string", description: "Optional absolute Git repository root for an explicitly requested read-only code review: the peer can then read repository files with read-only tools. Requires the gateway's read-only review setting. Omit for ordinary discussions." },
+      reviewSource: { type: "string", enum: ["worktree", "index"],
+        description: "With reviewRoot only. worktree (default): current files on disk, including unstaged edits and untracked files not ignored by .gitignore. index: only staged content, e.g. to review exactly what will be committed." },
       effort: { type: "string", enum: ["low", "medium", "high", "xhigh", "max"],
         description: "Optional peer reasoning effort; omit for the model default. low for quick checks, high for design trade-offs or hard bugs, xhigh/max only for exceptionally hard problems (slower and costlier). GPT lowers it to a supported level; API-key providers also turn thinking on; Copilot Claude receives it unchanged, so prefer low/medium/high there; NVIDIA-hosted peers ignore it." }
     },
@@ -51,7 +53,7 @@ const PROGRESS_TAIL_CHARS = 240;
 
 function consult(args, progressToken) {
   return new Promise((resolve) => {
-    const body = JSON.stringify({ session: SESSION, topic: args?.topic, message: args?.message, reviewRoot: args?.reviewRoot, effort: args?.effort });
+    const body = JSON.stringify({ session: SESSION, topic: args?.topic, message: args?.message, reviewRoot: args?.reviewRoot, reviewSource: args?.reviewSource, effort: args?.effort });
     const started = Date.now();
     let thinking = "";
     let count = 0;

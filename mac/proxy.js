@@ -29,7 +29,7 @@ const { createSavingsStats } = require("../lib/savings-stats");
 const { createRequestSnapshots } = require("../lib/request-snapshots");
 const { createConsultPeer, SYSTEM_PROMPT: DEFAULT_CONSULT_PROMPT } = require("../lib/consult-peer");
 const { createConsultPeerInstaller } = require("../lib/consult-peer-install");
-const { resolveReviewRoot, createIndexReview } = require("../lib/peer-review-workspace");
+const { resolveReviewRoot, createRepoReview } = require("../lib/peer-review-workspace");
 
 const PORT = 8082;
 // As a macOS service, start with a fresh log once it has passed 4 MiB; otherwise launchd keeps appending.
@@ -223,13 +223,16 @@ async function handleConsultRequest(req, res) {
       if (peerModel && !(await summaryModel.supportsTools(peerModel))) {
         throw Object.assign(new Error("The selected peer model does not support tools; choose another peer model for code review"), { status: 400 });
       }
+      // 默认读工作区（含未暂存修改和未被忽略的未跟踪文件）；reviewSource: "index" 只看暂存区。其他值由 consult 校验拒绝。
+      const source = input.reviewSource === "index" ? "index" : "worktree";
       review = {
         scope: root,
+        source,
         available: () => {
           const settings = onlineSummary.getStatus();
           return settings.consultPeer === true && settings.consultPeerReview === true;
         },
-        open: (signal) => createIndexReview({ root, signal })
+        open: (signal) => createRepoReview({ root, signal, source })
       };
     }
     const pending = consultPeer.consult(input, { review, ...(progress ? { onThinking: (thinking) => {
