@@ -218,7 +218,7 @@ test("read-only review needs an explicit peer model, uses a repository-scoped hi
   assert.ok(!calls[0].system.includes("You cannot see the repository"));
   assert.match(calls[0].system, /Review the repository files available through the read-only tools/);
   assert.match(result.text, /sees only the allowed repository files \(working tree\)/);
-  const scoped = crypto.createHash("sha256").update(JSON.stringify([id, "/repo"])).digest("hex");
+  const scoped = crypto.createHash("sha256").update(JSON.stringify([id, "/repo", "worktree"])).digest("hex");
   assert.deepEqual(fs.readdirSync(root), [`${scoped}.json`]);
   assert.throws(() => peer.consult({ session: SESSION, topic: "r", message: "m", reviewRoot: "/repo" }), /Invalid review directory/);
   const off = setup();
@@ -245,4 +245,13 @@ test("reviewSource is validated and only accepted together with reviewRoot", asy
   assert.throws(() => peer.consult({ session: SESSION, topic: "r", message: "m", reviewSource: "index" }), /requires reviewRoot/);
   assert.throws(() => peer.consult({ session: SESSION, topic: "r", message: "m", reviewRoot: "/repo", reviewSource: "disk" }, { review }), /worktree or index/);
   assert.match((await peer.consult({ session: SESSION, topic: "r", message: "m", reviewRoot: "/repo", reviewSource: "index" }, { review })).text, /\(staged Git index\)/);
+});
+
+test("worktree and index reviews of the same repository keep separate histories", async () => {
+  const { root, calls, peer } = setup();
+  await peer.consult({ session: SESSION, topic: "r", message: "worktree question" }, { review: { scope: "/repo", source: "worktree", available: () => true } });
+  await peer.consult({ session: SESSION, topic: "r", message: "index question", reviewRoot: "/repo", reviewSource: "index" },
+    { review: { scope: "/repo", source: "index", available: () => true } });
+  assert.ok(!JSON.stringify(calls[1].input).includes("worktree question"));
+  assert.equal(fs.readdirSync(root).length, 2);
 });

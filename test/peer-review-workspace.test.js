@@ -5,7 +5,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { execFileSync } = require("node:child_process");
-const { resolveReviewRoot, createRepoReview, isReviewPath, TOOLS } = require("../lib/peer-review-workspace");
+const { resolveReviewRoot, createRepoReview, isReviewPath, boundedGlob, TOOLS } = require("../lib/peer-review-workspace");
 
 function repo(t) {
   const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "peer-review-")));
@@ -75,7 +75,7 @@ test("worktree mode reads current files, untracked files not ignored, and never 
 
   assert.equal(await execute("read", { path: "README.md" }), "1: unstaged symbol\n2: ");
   assert.equal(await execute("read", { path: "src/new.js" }), "1: untracked symbol\n2: ");
-  assert.equal(await execute("ls", {}), "README.md\nbig.txt\nsrc/\ntracked-later-removed.js");
+  assert.equal(await execute("ls", {}), "README.md\nbig.txt\nsrc/");
   const found = await execute("grep", { pattern: "symbol" });
   assert.match(found, /README\.md:1:unstaged symbol/);
   assert.match(found, /src\/new\.js:1:untracked symbol/);
@@ -83,7 +83,7 @@ test("worktree mode reads current files, untracked files not ignored, and never 
   for (const name of ["build/out.js", "local.txt", "credentials.json", ".env", ".gitignore", "link.js"]) {
     assert.equal(await execute("read", { path: name }), "Path is not available for review.", name);
   }
-  assert.equal(await execute("read", { path: "tracked-later-removed.js" }), "The tool could not read the requested content.");
+  assert.equal(await execute("read", { path: "tracked-later-removed.js" }), "Path is not available for review.");
   assert.equal(await execute("read", { path: "big.txt" }), "The tool could not read the requested content.");
   // 打开后才把文件换成指向仓库外的符号链接：读取时被拒绝。
   if (process.platform !== "win32") {
@@ -99,4 +99,68 @@ test("worktree mode reads current files, untracked files not ignored, and never 
 test("path segments that Windows would alias are rejected", () => {
   for (const name of ["auth.json.", "auth.json ", "src./a.js", "a/b ", "credentials.txt"]) assert.equal(isReviewPath(name), false, name);
   assert.equal(isReviewPath("src/app.js"), true);
+});
+
+test("worktree reads stop when the review root is replaced after opening", async (t) => {
+  const { base, root, git } = repo(t);
+  fs.writeFileSync(path.join(root, "a.txt"), "safe\n");
+  git("add", ".");
+  fs.mkdirSync(path.join(base, "evil"));
+  fs.writeFileSync(path.join(base, "evil", "a.txt"), "SECRET\n");
+  const execute = await createRepoReview({ root: resolveReviewRoot(root) });
+  assert.equal(await execute("read", { path: "a.txt" }), "1: safe\n2: ");
+  fs.renameSync(root, root + "-moved");
+  fs.symlinkSync(path.join(base, "evil"), root);
+  assert.equal(await execute("read", { path: "a.txt" }), "The tool could not read the requested content.");
+});
+
+test("a BOM-prefixed untracked name never maps onto an ignored file", async (t) => {
+  const { root, git } = repo(t);
+  fs.writeFileSync(path.join(root, ".gitignore"), "local.js\n");
+  git("add", ".");
+  fs.writeFileSync(path.join(root, "local.js"), "ignored secret\n");
+  fs.writeFileSync(path.join(root, "\uFEFFlocal.js"), "visible\n");
+  const execute = await createRepoReview({ root: resolveReviewRoot(root) });
+  assert.equal(await execute("read", { path: "local.js" }), "Path is not available for review.");
+  assert.equal(await execute("read", { path: "\uFEFFlocal.js" }), "1: visible\n2: ");
+  assert.equal(await execute("grep", { pattern: "secret" }), "No matches.");
+});
+
+test("find rejects globs whose brace expansion would block the process", async (t) => {
+  const { root, git } = repo(t);
+  fs.writeFileSync(path.join(root, "src", "a.js"), "x\n");
+  git("add", ".");
+  const execute = await createRepoReview({ root: resolveReviewRoot(root) });
+  assert.match(await execute("find", { pattern: "{a,b}".repeat(10) + "*" }), /too complex/);
+  assert.match(await execute("find", { pattern: "{a,{b,c}}" }), /too complex/);
+  assert.equal(await execute("find", { pattern: "**/*.{js,ts}" }), "src/a.js");
+  assert.equal(boundedGlob("{a,b}{c,d}{e,f}{g,h}"), true);
+  assert.equal(boundedGlob("{a,b}{c,d}{e,f}{g,h}{i,j}"), false);
+});
+
+test("read can page past line 10000 of an eligible file", async (t) => {
+  const { root, git } = repo(t);
+  fs.writeFileSync(path.join(root, "many.txt"), Array.from({ length: 12000 }, (_, i) => String(i + 1)).join("\n"));
+  git("add", ".");
+  const execute = await createRepoReview({ root: resolveReviewRoot(root) });
+  assert.match(await execute("read", { path: "many.txt", offset: 11990, limit: 5 }), /^11990: 11990\n/);
+});
+
+test("worktree discovery honors the user's global core.excludesFile without loading other global config", async (t) => {
+  const { base, root, git } = repo(t);
+  fs.writeFileSync(path.join(root, "a.js"), "x\n");
+  git("add", ".");
+  const home = path.join(base, "home");
+  fs.mkdirSync(home);
+  fs.writeFileSync(path.join(home, "private-ignore"), "notes.txt\n");
+  fs.writeFileSync(path.join(home, ".gitconfig"), `[core]\n\texcludesFile = ${path.join(home, "private-ignore")}\n`);
+  fs.writeFileSync(path.join(root, "notes.txt"), "private\n");
+  fs.writeFileSync(path.join(root, "other.txt"), "visible\n");
+  const previous = { HOME: process.env.HOME, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME };
+  process.env.HOME = home;
+  delete process.env.XDG_CONFIG_HOME;
+  t.after(() => { for (const [key, value] of Object.entries(previous)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } });
+  const execute = await createRepoReview({ root: resolveReviewRoot(root) });
+  assert.equal(await execute("read", { path: "notes.txt" }), "Path is not available for review.");
+  assert.equal(await execute("read", { path: "other.txt" }), "1: visible\n2: ");
 });
