@@ -14,7 +14,7 @@ const INSTRUCTIONS = [
   "consult_peer gives you a second opinion from a different model. Call it on your own initiative, without waiting to be asked,",
   "whenever a task is genuinely hard: before committing to a non-obvious design, after an approach has failed twice,",
   "when you cannot find a bug's cause, or before a risky multi-file change. Put the goal, your plan or diagnosis, relevant code",
-  "and errors in the message, since ordinary consultations have no repository access. Then judge its advice yourself and adopt only what holds up:",
+  "and errors in the message; when reading the code would materially improve the answer, also pass reviewRoot so the peer can read the repository itself. Then judge its advice yourself and adopt only what holds up:",
   "each adopted point needs concrete evidence, and points based on assumptions that do not apply to your language or runtime must be rejected."
 ].join(" ");
 const TOOL = {
@@ -25,6 +25,8 @@ const TOOL = {
     "a bug whose cause you cannot pin down, or a risky multi-file change. Do not use it for routine steps.",
     "Unless reviewRoot is set, the peer cannot see the repository or run anything: in message, state the goal, your current plan or diagnosis,",
     "the relevant code excerpts, error output and constraints, and the specific question.",
+    "When reading the repository would materially improve the answer (design questions, bug diagnosis, plan or code review), also set reviewRoot to the absolute Git repository root so the peer can read files itself;",
+    "this needs the gateway read-only repository access setting and an NVIDIA or GPT peer. If a call reports that either is unavailable, omit reviewRoot and include excerpts instead.",
     "Each call is one round; to answer the peer's critique, call again with the same topic (at most 3 rounds per topic).",
     "The peer can be wrong, lacks your context and may contradict facts you have verified: never adopt its advice unconditionally.",
     "Judge each point against the code, tests and requirements yourself; adopt only what you find sound, and say which points you rejected and why.",
@@ -37,7 +39,7 @@ const TOOL = {
     properties: {
       topic: { type: "string", description: "Short name of the problem; reuse it exactly to continue the same discussion." },
       message: { type: "string", description: "Self-contained context and question for the peer (it sees nothing else from your session)." },
-      reviewRoot: { type: "string", description: "Optional absolute Git repository root for an explicitly requested read-only code review: the peer can then read repository files with read-only tools. Requires the gateway's read-only review setting. Omit for ordinary discussions." },
+      reviewRoot: { type: "string", description: "Optional absolute Git repository root giving the peer read-only access (read/grep/find) for any consultation, not only reviews. Requires the gateway's read-only repository access setting. Omit when the message alone is enough." },
       reviewSource: { type: "string", enum: ["worktree", "index"],
         description: "With reviewRoot only. worktree (default): current files on disk, including unstaged edits and untracked files not ignored by .gitignore. index: only staged content, e.g. to review exactly what will be committed." },
       effort: { type: "string", enum: ["low", "medium", "high", "xhigh", "max"],

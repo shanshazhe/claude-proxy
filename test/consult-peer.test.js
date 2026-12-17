@@ -216,7 +216,7 @@ test("read-only review needs an explicit peer model, uses a repository-scoped hi
   assert.equal(calls[0].review, review);
   assert.equal(calls[0].effort, "low");
   assert.ok(!calls[0].system.includes("You cannot see the repository"));
-  assert.match(calls[0].system, /Review the repository files available through the read-only tools/);
+  assert.match(calls[0].system, /Use the read-only repository tools whenever reading the code would materially improve your answer/);
   assert.match(result.text, /sees only the allowed repository files \(working tree\)/);
   const scoped = crypto.createHash("sha256").update(JSON.stringify([id, "/repo", "worktree"])).digest("hex");
   assert.deepEqual(fs.readdirSync(root), [`${scoped}.json`]);
