@@ -30,7 +30,7 @@ test("index mode reads only regular, non-secret files from the Git index snapsho
   fs.writeFileSync(path.join(root, "untracked.js"), "hidden symbol\n");
   const execute = await createRepoReview({ root: resolveReviewRoot(root), source: "index" });
 
-  assert.deepEqual(TOOLS.map((tool) => tool.name), ["read", "grep", "find", "ls"]);
+  assert.deepEqual(TOOLS.map((tool) => tool.name), ["read", "grep", "find", "ls", "diff"]);
   assert.equal(await execute("read", { path: "README.md" }), "1: staged symbol\n2: ");
   const page = await execute("read", { path: "src/app.js", offset: 100, limit: 500 });
   assert.match(page, /^100: line 100\n/);
@@ -163,4 +163,82 @@ test("worktree discovery honors the user's global core.excludesFile without load
   const execute = await createRepoReview({ root: resolveReviewRoot(root) });
   assert.equal(await execute("read", { path: "notes.txt" }), "Path is not available for review.");
   assert.equal(await execute("read", { path: "other.txt" }), "1: visible\n2: ");
+});
+
+test("diff compares pinned HEAD blobs without running filters or leaking blocked paths, in worktree and index reviews", async (t) => {
+  const { base, root, git } = repo(t);
+  const commit = () => git("-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "c");
+  assert.match(await (await createRepoReview({ root: resolveReviewRoot(root) }))("diff", {}), /no readable HEAD commit/);
+  fs.mkdirSync(path.join(root, "foo"));
+  fs.writeFileSync(path.join(root, "src", "a.js"), "keep\nold line\n");
+  fs.writeFileSync(path.join(root, "same.js"), "unchanged\n");
+  fs.writeFileSync(path.join(root, "gone.js"), "deleted\n");
+  fs.writeFileSync(path.join(root, "foo", ".secret"), "SECRET VALUE\n");
+  // 120 个未修改文件排在 src/ 之前：上限只计入真正修改的文件，不能因此漏掉 src/a.js。
+  fs.mkdirSync(path.join(root, "many"));
+  for (let i = 0; i < 120; i++) fs.writeFileSync(path.join(root, "many", `f${i}.js`), `${i}\n`);
+  git("add", ".");
+  commit();
+  const marker = path.join(base, "filter-ran");
+  fs.writeFileSync(path.join(root, ".gitattributes"), "*.js filter=evil\n");
+  git("config", "filter.evil.clean", `touch ${JSON.stringify(marker)}; cat`);
+  fs.writeFileSync(path.join(root, "src", "a.js"), "keep\nnew line\n");
+  fs.rmSync(path.join(root, "gone.js"));
+  fs.rmSync(path.join(root, "foo"), { recursive: true });
+  fs.writeFileSync(path.join(root, "foo"), "now a file\n");
+  fs.writeFileSync(path.join(root, "added.js"), "brand new\n");
+  // 正向对照：直接运行 git diff HEAD 确实会执行 clean filter，并带出 HEAD 中 foo/.secret 的内容。
+  const plain = execFileSync("git", ["-C", root, "--no-pager", "diff", "HEAD", "--no-ext-diff", "--no-textconv", "--", "src/a.js", "foo"]).toString();
+  assert.match(plain, /SECRET VALUE/);
+  assert.equal(fs.existsSync(marker), true);
+  fs.rmSync(marker);
+
+  const execute = await createRepoReview({ root: resolveReviewRoot(root) });
+  const diff = await execute("diff", {});
+  assert.match(diff, /--- src\/a\.js\n\+\+\+ src\/a\.js\n@@ -1,2 \+1,2 @@\n keep\n-old line\n\+new line/);
+  assert.match(diff, /New files not in HEAD \(read them directly\): (?=.*added\.js)(?=.*foo)/);
+  assert.match(diff, /In HEAD but missing from the review snapshot \(deleted or no longer regular files\): gone\.js$/m);
+  assert.doesNotMatch(diff, /same\.js|many\/|SECRET|\.secret|\.gitattributes/);
+  assert.match(await execute("diff", { stat: true }), /^src\/a\.js \| \+1 -1$/m);
+  assert.doesNotMatch(await execute("diff", { path: "src" }), /gone\.js|added\.js/);
+  assert.doesNotMatch(await execute("diff", { path: "foo" }), /SECRET|\.secret/);
+  assert.equal(await execute("diff", { stat: "yes" }), "Invalid stat flag.");
+  assert.equal(await execute("diff", { path: ".env" }), "Path is not available for review.");
+  assert.equal(fs.existsSync(marker), false);
+
+  // index 审查：比较暂存内容与 HEAD，未暂存的修改不出现。
+  git("add", "src/a.js");
+  fs.writeFileSync(path.join(root, "src", "a.js"), "keep\nunstaged line\n");
+  const index = await createRepoReview({ root: resolveReviewRoot(root), source: "index" });
+  const staged = await index("diff", { path: "src" });
+  assert.match(staged, /\+new line/);
+  assert.doesNotMatch(staged, /unstaged/);
+  fs.rmSync(marker, { force: true });
+
+  // 输出被截断时，说明仍在开头。
+  for (let i = 0; i < 120; i++) fs.writeFileSync(path.join(root, "many", `f${i}.js`), `${"changed ".repeat(20)}${i}\n`);
+  const long = await (await createRepoReview({ root: resolveReviewRoot(root) }))("diff", {});
+  assert.match(long, /^\[Diff limited; narrow the path to see more changed files\.\]\nNew files not in HEAD/);
+  assert.match(long, /\[Output truncated\.\]$/);
+});
+
+test("diff stays bounded for heavily changed files, keeps trailing whitespace and accepts fully deleted directories", async (t) => {
+  const { root, git } = repo(t);
+  const commit = () => git("-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "c");
+  fs.writeFileSync(path.join(root, "big.txt"), Array.from({ length: 12000 }, (_, i) => `a${i}`).join("\n") + "\n");
+  fs.writeFileSync(path.join(root, "space.txt"), "keep\nold\n");
+  fs.mkdirSync(path.join(root, "old"));
+  fs.writeFileSync(path.join(root, "old", "a.js"), "x\n");
+  git("add", ".");
+  commit();
+  fs.writeFileSync(path.join(root, "big.txt"), Array.from({ length: 12000 }, (_, i) => `b${i}`).join("\n") + "\n");
+  fs.writeFileSync(path.join(root, "space.txt"), "keep\nnew  \n");
+  fs.rmSync(path.join(root, "old"), { recursive: true });
+  const execute = await createRepoReview({ root: resolveReviewRoot(root) });
+  const started = Date.now();
+  assert.equal(await execute("diff", { path: "big.txt" }), "[big.txt: too many changes to show; read the file directly]");
+  assert.equal(await execute("diff", { path: "big.txt", stat: true }), "big.txt | too many changes to count");
+  assert.ok(Date.now() - started < 5000);
+  assert.match(await execute("diff", { path: "space.txt" }), /\+new  $/);
+  assert.match(await execute("diff", { path: "old" }), /missing from the review snapshot .*: old\/a\.js$/m);
 });

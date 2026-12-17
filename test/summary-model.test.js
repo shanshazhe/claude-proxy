@@ -260,7 +260,7 @@ test("peer review runs one Anthropic-format tool loop, replays assistant blocks 
   assert.deepEqual(executed, [["read", { path: "a.js" }], ["grep", { pattern: "x" }]]);
   assert.equal(requests.length, 2);
   for (const { body, options } of requests) {
-    assert.deepEqual(body.tools.map((tool) => tool.name), ["read", "grep", "find", "ls"]);
+    assert.deepEqual(body.tools.map((tool) => tool.name), ["read", "grep", "find", "ls", "diff"]);
     assert.deepEqual(body.output_config, { effort: "high" });
     assert.equal(options.remember, true);
     assert.equal(options.replayCache, false);

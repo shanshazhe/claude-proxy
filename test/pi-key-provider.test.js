@@ -289,7 +289,7 @@ test("Peer Consult review runs on GLM through Pi with tools, tool results and a 
   assert.deepEqual(executed, [["read", { path: "a.js" }]]);
   assert.equal(calls.length, 2);
   for (const payload of calls) {
-    assert.deepEqual(payload.tools.map((tool) => tool.function.name), ["read", "grep", "find", "ls"]);
+    assert.deepEqual(payload.tools.map((tool) => tool.function.name), ["read", "grep", "find", "ls", "diff"]);
     assert.deepEqual(payload.thinking, { type: "enabled", clear_thinking: false });
     assert.equal(payload.reasoning_effort, "high");
   }
