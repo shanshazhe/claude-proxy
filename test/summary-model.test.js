@@ -1,6 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { createSummaryModel, pickModels, numberedInput, parseSummary, MAX_INPUT_BYTES, DEFAULT_PROMPT } = require("../lib/summary-model");
+const { prepareClaudePayload } = require("../lib/github-copilot");
 
 const catalog = (ids) => async () => ({ object: "list", data: ids.map((id) => ({ id, api: id.startsWith("claude-") ? "anthropic-messages" : id.startsWith("gpt-") ? "openai-responses" : "unsupported" })) });
 const reply = JSON.stringify({ summary: "build failed", highlights: [{ start: 2, end: 2, reason: "error" }] });
@@ -238,6 +239,32 @@ test("consult completions use the chosen model, multi-turn input, cache hints an
   assert.equal(requests[1].body.prompt_cache_key, undefined);
   assert.equal(requests[1].options.onEvent, undefined);
   assert.deepEqual(await model.listConsultModels(), ["claude-haiku-5.5", "gpt-6-luna", "nvidia/test"]);
+});
+
+test("Copilot consult requests use a one-hour cache for text and content blocks only on the Copilot route", async () => {
+  const sent = [];
+  const copilot = "claude-haiku-5.5";
+  const minimax = "minimax/test";
+  const model = createSummaryModel({ getAvailableModels: async () => ({ data: [
+    { id: copilot, api: "anthropic-messages", owned_by: "github-copilot" },
+    { id: minimax, api: "anthropic-messages", owned_by: "minimax" }
+  ] }), requestModelImpl: async (body) => { sent.push(body); return { content: [{ type: "text", text: "ok" }] }; } });
+  const text = { type: "text", text: "check" };
+  for (const content of [text.text, [text]]) {
+    await model.complete({ model: copilot, system: "peer system", input: [{ role: "user", content }], cacheKey: "k" });
+  }
+  await model.complete({ model: minimax, system: "peer system", input: "check", cacheKey: "k" });
+  await model.complete({ model: copilot, system: "maintenance system", input: "check" });
+  assert.equal(sent.length, 4);
+  const long = { type: "ephemeral", ttl: "1h" };
+  for (const body of sent.slice(0, 2)) {
+    assert.deepEqual(body.messages[0].content, [{ ...text, cache_control: long }]);
+    const payload = prepareClaudePayload(body);
+    assert.deepEqual(payload.system[0].cache_control, long);
+    assert.deepEqual(payload.messages[0].content, [{ ...text, cache_control: long }]);
+  }
+  assert.deepEqual(sent[2].messages[0].content, [{ ...text, cache_control: { type: "ephemeral" } }]);
+  assert.equal(sent[3].messages[0].content, "check");
 });
 
 test("peer review runs one Anthropic-format tool loop, replays assistant blocks verbatim and keeps the shared replay cache untouched", async () => {
