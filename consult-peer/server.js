@@ -4,6 +4,8 @@
 // 工具只负责把问题转发给本机代理的 /v1/consult；讨论模型、历史文件和开关都由代理负责，这里不读任何凭据。
 const http = require("http");
 const crypto = require("crypto");
+const fs = require("fs");
+const path = require("path");
 
 const SESSION = crypto.randomUUID();
 const ENDPOINT = new URL(process.env.CONSULT_PEER_URL || "http://127.0.0.1:8082/v1/consult");
@@ -42,6 +44,8 @@ const TOOL = {
       reviewRoot: { type: "string", description: "Optional absolute Git repository root giving the peer read-only access (read/grep/find) for any consultation, not only reviews. Requires the gateway's read-only repository access setting. Omit when the message alone is enough." },
       reviewSource: { type: "string", enum: ["worktree", "index"],
         description: "With reviewRoot only. worktree (default): current files on disk, including unstaged edits and untracked files not ignored by .gitignore. index: only staged content, e.g. to review exactly what will be committed." },
+      images: { type: "array", items: { type: "string" }, maxItems: 4,
+        description: "Optional absolute paths of up to 4 PNG, JPEG, GIF or WebP files (screenshots, diagrams) to show the peer; at most 3 MiB each and 6 MiB together, so downscale or crop larger ones first. Images stay in this topic's history for later rounds." },
       effort: { type: "string", enum: ["low", "medium", "high", "xhigh", "max"],
         description: "Optional peer reasoning effort; omit for the model default. low for quick checks, high for design trade-offs or hard bugs, xhigh/max only for exceptionally hard problems (slower and costlier). GPT lowers it to a supported level; API-key providers also turn thinking on; Copilot Claude receives it unchanged, so prefer low/medium/high there; NVIDIA-hosted peers ignore it." }
     },
@@ -53,9 +57,40 @@ const TOOL = {
 const PROGRESS_INTERVAL_MS = 1000;
 const PROGRESS_TAIL_CHARS = 240;
 
+// 图片由这里按路径读取后以 base64 发给代理：打开一次、确认是普通文件，最多读上限加 1 字节。
+// 类型和总量由代理按文件头再校验；这里只做大小检查，好在发送前给出带路径的提示。上限与 lib/consult-peer.js 保持一致。
+const MAX_IMAGES = 4;
+const MAX_IMAGE_BYTES = 3 * 1024 * 1024;
+const MAX_TOTAL_IMAGE_BYTES = 6 * 1024 * 1024;
+function readImages(paths) {
+  if (paths === undefined) return undefined;
+  if (!Array.isArray(paths) || paths.length > MAX_IMAGES || paths.some((file) => typeof file !== "string" || !path.isAbsolute(file))) {
+    throw new Error(`images must be at most ${MAX_IMAGES} absolute file paths`);
+  }
+  // 只读本机文件：Windows 上 \\server\share 与 \\?\ 等路径也算绝对路径，打开时可能发起 SMB 连接，在打开前拒绝。
+  if (paths.some((file) => /^[\\/]{2}/.test(file))) throw new Error("images must be local file paths, not network or device paths");
+  let total = 0;
+  return paths.map((file) => {
+    let fd;
+    try { fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK || 0)); } catch (_) { throw new Error(`cannot open image ${file}`); }
+    try {
+      if (!fs.fstatSync(fd).isFile()) throw new Error(`image ${file} is not a regular file`);
+      const buffer = Buffer.alloc(MAX_IMAGE_BYTES + 1);
+      let length = 0;
+      for (let read; length < buffer.length && (read = fs.readSync(fd, buffer, length, buffer.length - length, null)) > 0;) length += read;
+      if (length > MAX_IMAGE_BYTES) throw new Error(`image ${file} is larger than 3 MiB; downscale or crop it first`);
+      total += length;
+      if (total > MAX_TOTAL_IMAGE_BYTES) throw new Error("images together exceed 6 MiB; send fewer or smaller images");
+      return buffer.subarray(0, length).toString("base64");
+    } finally { fs.closeSync(fd); }
+  });
+}
+
 function consult(args, progressToken) {
   return new Promise((resolve) => {
-    const body = JSON.stringify({ session: SESSION, topic: args?.topic, message: args?.message, reviewRoot: args?.reviewRoot, reviewSource: args?.reviewSource, effort: args?.effort });
+    let images;
+    try { images = readImages(args?.images); } catch (error) { resolve({ text: `Consultation rejected: ${error.message}`, isError: true }); return; }
+    const body = JSON.stringify({ session: SESSION, topic: args?.topic, message: args?.message, reviewRoot: args?.reviewRoot, reviewSource: args?.reviewSource, effort: args?.effort, images });
     const started = Date.now();
     let thinking = "";
     // 会议模式下代理在说话一方切换时给片段加 "\n[Peer X] "；尾部只显示最后一小段，标签可能已滚出，所以记住最近的一位并写进标题。

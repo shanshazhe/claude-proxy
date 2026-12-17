@@ -27,7 +27,7 @@ const { createProjectMemoryMaintainer } = require("../lib/project-memory-maintai
 const { createCacheStats } = require("../lib/cache-stats");
 const { createSavingsStats } = require("../lib/savings-stats");
 const { createRequestSnapshots } = require("../lib/request-snapshots");
-const { createConsultPeer, SYSTEM_PROMPT: DEFAULT_CONSULT_PROMPT } = require("../lib/consult-peer");
+const { createConsultPeer, SYSTEM_PROMPT: DEFAULT_CONSULT_PROMPT, MAX_ROUND_IMAGE_BYTES: MAX_CONSULT_IMAGE_BYTES } = require("../lib/consult-peer");
 const { createConsultPeerInstaller } = require("../lib/consult-peer-install");
 const { resolveReviewRoot, createRepoReview } = require("../lib/peer-review-workspace");
 
@@ -74,7 +74,8 @@ const consultPeer = createConsultPeer({
   onEvent: (details) => logEvent("consult-peer", "Peer consulted", details),
   onWarning: (details) => logWarn("consult-peer", "Peer consultation failed", details)
 });
-const MAX_CONSULT_BODY_BYTES = 128 * 1024;
+// 文字部分 128 KiB，另加一轮图片 base64 后的上限（图片字节数的 4/3）。
+const MAX_CONSULT_BODY_BYTES = 128 * 1024 + Math.ceil(MAX_CONSULT_IMAGE_BYTES / 3) * 4;
 async function cleanupConsultations() {
   try {
     const removed = await consultPeer.cleanup();

@@ -137,3 +137,40 @@ test("meeting progress keeps naming the current speaker after its label scrolls 
   assert.match(last.params.message, /^Peer thinking \(\d+s, Peer A\): …/);
   assert.doesNotMatch(last.params.message.split("): …")[1], /\[Peer A\]/);
 });
+
+test("reads image paths with a bounded read and sends them as base64", async (t) => {
+  const fs = require("fs");
+  const os = require("os");
+  const received = [];
+  const proxy = http.createServer((req, res) => {
+    let body = "";
+    req.on("data", (chunk) => { body += chunk; });
+    req.on("end", () => {
+      received.push(JSON.parse(body));
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ text: "ok" }));
+    });
+  });
+  await new Promise((resolve) => proxy.listen(0, "127.0.0.1", resolve));
+  t.after(() => proxy.close());
+  const server = startServer(`http://127.0.0.1:${proxy.address().port}/v1/consult`);
+  t.after(() => server.child.kill());
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "consult-images-"));
+  const small = path.join(dir, "a.png");
+  fs.writeFileSync(small, Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]));
+  const large = path.join(dir, "big.png");
+  fs.writeFileSync(large, Buffer.alloc(3 * 1024 * 1024 + 1));
+  const call = (images) => server.call("tools/call", { name: "consult_peer", arguments: { topic: "t", message: "m", images } });
+
+  assert.equal((await call([small])).result.isError, false);
+  assert.deepEqual(received[0].images, [fs.readFileSync(small).toString("base64")]);
+  // 以下情况都在本地拒绝，不发给代理。
+  for (const [images, pattern] of [[[large], /larger than 3 MiB/], [[dir], /not a regular file/], [["a.png"], /absolute file paths/],
+    [[path.join(dir, "missing.png")], /cannot open image/], [Array(5).fill(small), /at most 4/],
+    [["//server/share/a.png"], /local file paths/], [["\\\\server\\share\\a.png"], process.platform === "win32" ? /local file paths/ : /absolute file paths/]]) {
+    const result = (await call(images)).result;
+    assert.equal(result.isError, true);
+    assert.match(result.content[0].text, pattern);
+  }
+  assert.equal(received.length, 1);
+});

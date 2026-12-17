@@ -338,3 +338,15 @@ test("a review that cannot open passes its explanation through instead of return
   await assert.rejects(model.complete({ system: "s", input: [{ role: "user", content: "q" }], model: "gpt-6.2-sol", cacheKey: "k".repeat(64), review }),
     { code: "REVIEW_UNAVAILABLE", message: "Git is not installed" });
 });
+
+test("consult image blocks reach the transport unchanged with the cache breakpoint on the trailing text", async () => {
+  const requests = [];
+  const model = createSummaryModel({ getAvailableModels: catalog(["nvidia/test"]),
+    requestModelImpl: async (body, options) => { requests.push({ body, options }); return { content: [{ type: "text", text: "seen" }] }; } });
+  const image = { type: "image", source: { type: "base64", media_type: "image/png", data: "iVBORw==" } };
+  const input = [{ role: "user", content: [image, { type: "text", text: "look" }] }];
+  assert.deepEqual(await model.complete({ system: "s", input, model: "nvidia/test", cacheKey: "k".repeat(64) }), { model: "nvidia/test", text: "seen" });
+  assert.deepEqual(requests[0].body.messages, [{ role: "user", content: [image, { type: "text", text: "look", cache_control: { type: "ephemeral" } }] }]);
+  // 会议模式下两位共用同一份历史，调用方的输入不被改写。
+  assert.equal(input[0].content[1].cache_control, undefined);
+});

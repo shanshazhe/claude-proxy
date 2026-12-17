@@ -1532,7 +1532,7 @@
       const heading = document.createElement("h3");
       heading.textContent = `${turn.topic} · round ${turn.round}/10 · ${models}${typeof turn.effort === "string" ? " · requested effort " + turn.effort : ""}${Number.isFinite(turn.at) ? " · " + new Date(turn.at).toLocaleString() : ""}`;
       const question = document.createElement("pre");
-      question.textContent = `Claude:\n${turn.message}`;
+      question.textContent = `Claude:\n${turn.message}${Array.isArray(turn.images) && turn.images.length ? `\n[${turn.images.length} image${turn.images.length === 1 ? "" : "s"} attached]` : ""}`;
       const answer = document.createElement("pre");
       answer.textContent = peerB ? `Peer A (${turn.model || "no reply"}):\n${typeof turn.reply === "string" ? turn.reply : "(did not answer this round)"}` : `Peer:\n${turn.reply}`;
       block.append(heading, question, answer);

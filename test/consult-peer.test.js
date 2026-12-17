@@ -390,3 +390,190 @@ test("a meeting reports why a peer could not review instead of calling it a time
   assert.match(blocked.text, /^Peer A: Read-only code review is unavailable.*\nPeer B: Read-only code review is unavailable/);
   assert.deepEqual(warnings.slice(1).map((event) => event.peer), ["A", "B"]);
 });
+
+// 图片测试只用合成的文件头加填充字节；内容按文件头识别类型。
+const PNG = (size, fill = 0) => Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(size - 8, fill)]);
+const JPEG = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(60, 1)]);
+const sha = (data) => crypto.createHash("sha256").update(data).digest("hex");
+
+test("images are sniffed, stored per session and replayed with a byte-stable prefix", async () => {
+  const { root, calls, peer } = setup();
+  const png = PNG(100);
+  await peer.consult({ session: SESSION, topic: "ui", message: "Look", images: [png.toString("base64"), JPEG.toString("base64")] });
+  const first = calls[0].input.at(-1);
+  assert.deepEqual(first, { role: "user", content: [
+    { type: "image", source: { type: "base64", media_type: "image/png", data: png.toString("base64") } },
+    { type: "image", source: { type: "base64", media_type: "image/jpeg", data: JPEG.toString("base64") } },
+    { type: "text", text: "[Topic: ui · round 1/10]\n\nLook" }] });
+  // 回合文件只存元数据，图片按内容哈希存在 session 自己的目录里。
+  const saved = JSON.parse(fs.readFileSync(path.join(root, `${id}.json`), "utf8")).turns[0];
+  assert.deepEqual(saved.images, [{ sha256: sha(png), mediaType: "image/png", bytes: 100 }, { sha256: sha(JPEG), mediaType: "image/jpeg", bytes: JPEG.length }]);
+  const dir = path.join(root, `${id}.images`);
+  assert.deepEqual(fs.readdirSync(dir).sort(), [`${sha(JPEG)}.jpeg`, `${sha(png)}.png`].sort());
+  if (process.platform !== "win32") {
+    assert.equal(fs.statSync(dir).mode & 0o777, 0o700);
+    assert.equal(fs.statSync(path.join(dir, `${sha(png)}.png`)).mode & 0o777, 0o600);
+  }
+  // 下一轮的输入以上一轮的输入加回答开头（图片原样重放）；没有图片的回合仍是纯字符串。
+  await peer.consult({ session: SESSION, topic: "ui", message: "Text only" });
+  assert.deepEqual(calls[1].input.slice(0, 1), calls[0].input);
+  assert.equal(calls[1].input.at(-1).content, "[Topic: ui · round 2/10]\n\nText only");
+  // 图片文件丢失或被改动时换成固定占位文字，不读取不一致的内容。
+  fs.writeFileSync(path.join(dir, `${sha(png)}.png`), PNG(100, 7));
+  await peer.consult({ session: SESSION, topic: "ui", message: "Again" });
+  assert.deepEqual(calls[2].input[0].content[0], { type: "text", text: "[Image no longer available]" });
+  assert.equal(calls[2].input[0].content[1].type, "image");
+});
+
+test("invalid images are rejected before any model call", async () => {
+  const { root, calls, peer } = setup();
+  const ask = (images) => peer.consult({ session: SESSION, topic: "t", message: "m", images });
+  assert.throws(() => ask("x"), { status: 400, message: /at most 4 images/ });
+  assert.throws(() => ask(Array(5).fill(JPEG.toString("base64"))), { status: 400, message: /at most 4 images/ });
+  assert.throws(() => ask(["not base64!"]), { status: 400, message: /image 1 is not valid base64/ });
+  assert.throws(() => ask([""]), { status: 400, message: /image 1 is not valid base64/ });
+  assert.throws(() => ask([JPEG.toString("base64"), Buffer.from("plain text").toString("base64")]), { status: 400, message: /image 2 must be a PNG, JPEG, GIF or WebP/ });
+  assert.throws(() => ask([PNG(3 * 1024 * 1024 + 1).toString("base64")]), { status: 400, message: /image 1 exceeds/ });
+  const big = PNG(3 * 1024 * 1024).toString("base64");
+  assert.throws(() => ask([big, big, JPEG.toString("base64")]), { status: 400, message: /together exceed/ });
+  assert.equal(calls.length, 0);
+  assert.equal(fs.existsSync(root), false);
+});
+
+test("a failed round writes no images", async () => {
+  const { root, peer } = setup({ complete: async () => null });
+  await peer.consult({ session: SESSION, topic: "t", message: "m", images: [JPEG.toString("base64")] });
+  assert.equal(fs.existsSync(path.join(root, `${id}.images`)), false);
+});
+
+test("image history is trimmed to the per-request budget and dropped images are deleted", async () => {
+  const { root, calls, peer } = setup();
+  const images = (fill) => [PNG(3 * 1024 * 1024, fill), PNG(3 * 1024 * 1024, fill + 100)];
+  for (const fill of [1, 2, 3]) await peer.consult({ session: SESSION, topic: "t", message: `m${fill}`, images: images(fill).map((image) => image.toString("base64")) });
+  // 第三轮：历史 12 MiB 加本轮 6 MiB 超出 12 MiB，丢掉最旧的第一轮。
+  assert.deepEqual(calls[2].input.filter((message) => message.role === "user").map((message) => message.content.at(-1).text),
+    ["[Topic: t · round 2/10]\n\nm2", "[Topic: t · round 3/10]\n\nm3"]);
+  assert.deepEqual(fs.readdirSync(path.join(root, `${id}.images`)).sort(),
+    [...images(2), ...images(3)].map((image) => `${sha(image)}.png`).sort());
+});
+
+test("clear and cleanup remove session image directories", async () => {
+  let clock = Date.now();
+  const { root, peer } = setup({ now: () => clock, getRetentionDays: () => 7 });
+  await peer.consult({ session: SESSION, topic: "t", message: "m", images: [JPEG.toString("base64")] });
+  clock += 8 * 24 * 60 * 60 * 1000;
+  // 等这一轮在串行链上的收尾完成；进行中的 session 不会被清理。
+  await new Promise(setImmediate);
+  assert.equal(await peer.cleanup(), 1);
+  assert.deepEqual(fs.readdirSync(root), []);
+  await peer.consult({ session: SESSION, topic: "t", message: "m", images: [JPEG.toString("base64")] });
+  assert.equal(await peer.clear(), 1);
+  assert.deepEqual(fs.readdirSync(root), []);
+});
+
+test("a failed save removes the images it wrote and stray image temp files are cleaned", async () => {
+  const failing = { ...fs, promises: { ...fs.promises,
+    rename: async (from, to) => { if (to.endsWith(".json")) throw new Error("disk full"); return fs.promises.rename(from, to); } } };
+  const warnings = [];
+  const { root, peer } = setup({ fsImpl: failing, onWarning: (event) => warnings.push(event.code) });
+  await peer.consult({ session: SESSION, topic: "t", message: "m", images: [JPEG.toString("base64")] });
+  assert.deepEqual(warnings, ["save_failed"]);
+  assert.equal(fs.existsSync(path.join(root, `${id}.images`)), false);
+  // 写入与重命名之间退出留下的临时文件在下一次保存时删除。
+  const ok = setup();
+  await ok.peer.consult({ session: SESSION, topic: "t", message: "m", images: [JPEG.toString("base64")] });
+  const stray = path.join(ok.root, `${id}.images`, `${sha(PNG(64))}.png.0123456789abcdef.tmp`);
+  fs.writeFileSync(stray, "partial");
+  await ok.peer.consult({ session: SESSION, topic: "t", message: "m2" });
+  assert.equal(fs.existsSync(stray), false);
+  assert.deepEqual(fs.readdirSync(path.join(ok.root, `${id}.images`)), [`${sha(JPEG)}.jpeg`]);
+});
+
+test("session eviction skips a session whose round is still in flight", async () => {
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  let clock = 1000;
+  const calls = [];
+  const { root, peer } = setup({ maxSessions: 1, now: () => clock++,
+    complete: async (request) => {
+      calls.push(request);
+      if (calls.length === 2) await gate;
+      return { model: "peer-model", text: `reply ${calls.length}` };
+    } });
+  await peer.consult({ session: SESSION, topic: "t", message: "m", images: [JPEG.toString("base64")] });
+  const pending = peer.consult({ session: SESSION, topic: "t", message: "m2" });
+  await new Promise(setImmediate);
+  await peer.consult({ session: "session-other-1", topic: "t", message: "m" });
+  assert.ok(fs.existsSync(path.join(root, `${id}.images`, `${sha(JPEG)}.jpeg`)));
+  release();
+  await pending;
+  await peer.consult({ session: SESSION, topic: "t", message: "m3" });
+  assert.equal(calls.at(-1).input[0].content[0].type, "image");
+});
+
+test("meeting mode sends images to both peers with append-only views", async () => {
+  const calls = [];
+  const { peer } = setup({ getSecondModel: () => "peer-b",
+    complete: async (request) => { calls.push(request); return { model: request.model, text: `${request.model} answer` }; } });
+  await peer.consult({ session: SESSION, topic: "t", message: "Look", images: [JPEG.toString("base64")] });
+  await peer.consult({ session: SESSION, topic: "t", message: "Next" });
+  const view = (round, model) => calls.filter((call) => call.model === model)[round].input;
+  for (const model of ["peer-model", "peer-b"]) {
+    assert.deepEqual(view(1, model).slice(0, 1), view(0, model));
+    assert.equal(view(0, model)[0].content[0].type, "image");
+    assert.equal(view(0, model)[0].content.at(-1).text, "[Topic: t · round 1/10]\n\nLook");
+  }
+  // 另一位上一轮的回答放在下一条 user 消息里（这一轮没有图片，仍是字符串）。
+  assert.match(view(1, "peer-model").at(-1).content, /^\[Peer B · topic t · round 1/);
+});
+
+test("history is also trimmed by image count, not only bytes", async () => {
+  const { calls, peer } = setup();
+  // 20 张小图预算：5 轮各 4 张，第 6 轮再带 4 张时丢掉最旧的一轮。
+  for (let round = 1; round <= 6; round++) {
+    const images = [0, 1, 2, 3].map((i) => PNG(64, round * 10 + i).toString("base64"));
+    await peer.consult({ session: SESSION, topic: `t${round}`, message: `m${round}`, images });
+  }
+  const sent = calls.at(-1).input.filter((message) => message.role === "user");
+  assert.equal(sent.reduce((sum, message) => sum + message.content.filter((part) => part.type === "image").length, 0), 20);
+  assert.equal(sent[0].content.at(-1).text, "[Topic: t2 · round 1/10]\n\nm2");
+});
+
+test("retention keeps images while the record remains and sweeps image folders without a record", async () => {
+  let clock = Date.now();
+  let failUnlink = true;
+  const guarded = { ...fs, promises: { ...fs.promises,
+    rm: async (target, options) => { if (failUnlink && target.endsWith(".json") && !options) throw new Error("busy"); return fs.promises.rm(target, options); } } };
+  const { root, peer } = setup({ now: () => clock, getRetentionDays: () => 7, fsImpl: guarded });
+  await peer.consult({ session: SESSION, topic: "t", message: "m", images: [JPEG.toString("base64")] });
+  const orphan = path.join(root, `${"b".repeat(64)}.images`);
+  fs.mkdirSync(orphan, { mode: 0o700 });
+  fs.writeFileSync(path.join(orphan, `${sha(JPEG)}.jpeg`), JPEG);
+  clock += 8 * 24 * 60 * 60 * 1000;
+  await new Promise(setImmediate);
+  assert.equal(await peer.cleanup(), 0);
+  assert.ok(fs.existsSync(path.join(root, `${id}.images`, `${sha(JPEG)}.jpeg`)));
+  assert.equal(fs.existsSync(orphan), false);
+  failUnlink = false;
+  assert.equal(await peer.cleanup(), 1);
+  assert.deepEqual(fs.readdirSync(root), []);
+});
+
+test("GIF and WebP are recognised and a short RIFF header is rejected", () => {
+  const { peer } = setup();
+  const gif = Buffer.concat([Buffer.from("GIF89a"), Buffer.alloc(20)]);
+  const webp = Buffer.concat([Buffer.from("RIFF"), Buffer.alloc(4), Buffer.from("WEBP"), Buffer.alloc(20)]);
+  const ask = (images) => peer.consult({ session: SESSION, topic: "t", message: "m", images });
+  assert.doesNotThrow(() => ask([gif.toString("base64"), webp.toString("base64")]));
+  assert.throws(() => ask([Buffer.from("RIFF1234WEB").toString("base64")]), { status: 400, message: /PNG, JPEG, GIF or WebP/ });
+});
+
+test("evicting an idle session removes its image folder", async () => {
+  let clock = 1000;
+  const { root, peer } = setup({ maxSessions: 1, now: () => clock++ });
+  await peer.consult({ session: SESSION, topic: "t", message: "m", images: [JPEG.toString("base64")] });
+  await new Promise(setImmediate);
+  await peer.consult({ session: "session-other-1", topic: "t", message: "m" });
+  assert.equal(fs.existsSync(path.join(root, `${id}.images`)), false);
+  assert.equal(fs.existsSync(path.join(root, `${id}.json`)), false);
+});
