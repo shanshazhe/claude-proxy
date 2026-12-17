@@ -26,7 +26,7 @@ const TOOL = {
     "Unless reviewRoot is set, the peer cannot see the repository or run anything: in message, state the goal, your current plan or diagnosis,",
     "the relevant code excerpts, error output and constraints, and the specific question.",
     "When reading the repository would materially improve the answer (design questions, bug diagnosis, plan or code review), also set reviewRoot to the absolute Git repository root so the peer can read files itself;",
-    "this needs the gateway read-only repository access setting and an NVIDIA or GPT peer. If a call reports that either is unavailable, omit reviewRoot and include excerpts instead.",
+    "this needs the gateway read-only repository access setting and an explicitly selected peer model that supports tools. If a call reports that either is unavailable, omit reviewRoot and include excerpts instead.",
     "Each call is one round; to answer the peer's critique, call again with the same topic (at most 3 rounds per topic).",
     "The peer can be wrong, lacks your context and may contradict facts you have verified: never adopt its advice unconditionally.",
     "Judge each point against the code, tests and requirements yourself; adopt only what you find sound, and say which points you rejected and why.",
