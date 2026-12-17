@@ -27,7 +27,7 @@ const TOOL = {
     "the relevant code excerpts, error output and constraints, and the specific question.",
     "When reading the repository would materially improve the answer (design questions, bug diagnosis, plan or code review), also set reviewRoot to the absolute Git repository root so the peer can read files itself;",
     "this needs the gateway read-only repository access setting and an explicitly selected peer model that supports tools. If a call reports that either is unavailable, omit reviewRoot and include excerpts instead.",
-    "Each call is one round; to answer the peer's critique, call again with the same topic (at most 3 rounds per topic).",
+    "Each call is one round; to answer the peer's critique, call again with the same topic (at most 10 rounds per topic).",
     "The peer can be wrong, lacks your context and may contradict facts you have verified: never adopt its advice unconditionally.",
     "Judge each point against the code, tests and requirements yourself; adopt only what you find sound, and say which points you rejected and why.",
     "Adopt a point only with concrete evidence (code, a failing test, or documented language/runtime semantics), and never add defensive code for a risk you cannot demonstrate."

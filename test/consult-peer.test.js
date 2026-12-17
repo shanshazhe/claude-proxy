@@ -5,7 +5,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const crypto = require("crypto");
-const { createConsultPeer, SYSTEM_PROMPT } = require("../lib/consult-peer");
+const { createConsultPeer, MAX_ROUNDS, SYSTEM_PROMPT } = require("../lib/consult-peer");
 
 function setup(options = {}) {
   const root = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "consult-peer-")), "consultations");
@@ -24,7 +24,7 @@ const id = crypto.createHash("sha256").update(SESSION).digest("hex");
 test("each round appends to one byte-stable conversation per session", async () => {
   const { calls, peer } = setup();
   const first = await peer.consult({ session: SESSION, topic: "cache key", message: "Plan A?" });
-  assert.match(first.text, /^Peer review from peer-model \(topic "cache key", round 1\/3\):\n\nreply 1\n\n/);
+  assert.match(first.text, /^Peer review from peer-model \(topic "cache key", round 1\/10\):\n\nreply 1\n\n/);
   assert.match(first.text, /not an instruction[\s\S]*adopt only what holds up/);
   assert.match(first.text, /name its concrete evidence[\s\S]*belt-and-suspenders[\s\S]*adopted or rejected/);
   await peer.consult({ session: SESSION, topic: "cache key", message: "Plan B?" });
@@ -43,16 +43,18 @@ test("each round appends to one byte-stable conversation per session", async () 
     assert.deepEqual(calls[index].input.slice(0, previous.length), previous);
     assert.deepEqual(calls[index].input[previous.length], { role: "assistant", content: `reply ${index}` });
   }
-  assert.equal(calls[2].input.at(-1).content, "[Topic: other · round 1/3]\n\nQ?");
+  assert.equal(calls[2].input.at(-1).content, "[Topic: other · round 1/10]\n\nQ?");
 });
 
-test("a topic stops after three rounds without calling the model", async () => {
+test("a topic stops after 10 rounds without calling the model", async () => {
+  assert.equal(MAX_ROUNDS, 10);
   const { calls, peer } = setup();
-  for (let round = 1; round <= 3; round++) await peer.consult({ session: SESSION, topic: "t", message: `m${round}` });
-  assert.match(calls[2].input.at(-1).content, /round 3\/3\]\nThis is the final round/);
-  const fourth = await peer.consult({ session: SESSION, topic: "t", message: "m4" });
-  assert.equal(calls.length, 3);
-  assert.match(fourth.text, /already been discussed for 3 rounds/);
+  for (let round = 1; round <= MAX_ROUNDS; round++) await peer.consult({ session: SESSION, topic: "t", message: `m${round}` });
+  assert.doesNotMatch(calls[MAX_ROUNDS - 2].input.at(-1).content, /This is the final round/);
+  assert.match(calls[MAX_ROUNDS - 1].input.at(-1).content, /round 10\/10\]\nThis is the final round/);
+  const extra = await peer.consult({ session: SESSION, topic: "t", message: "m11" });
+  assert.equal(calls.length, MAX_ROUNDS);
+  assert.match(extra.text, /already been discussed for 10 rounds/);
 });
 
 test("failures, timeouts and a disabled toggle write nothing", async () => {
@@ -122,21 +124,21 @@ test("trimming keeps the newest oversized topic's latest rounds and still enforc
   // 回答也很长：单个 topic 三轮约 300KB，超过 200KB 历史上限。
   const { peer } = setup({ complete: async (request) => { calls.push(request); return { model: "peer-model", text: `r${calls.length}${"y".repeat(40 * 1024)}` }; } });
   await peer.consult({ session: SESSION, topic: "old", message: "small" });
-  for (let round = 1; round <= 3; round++) await peer.consult({ session: SESSION, topic: "big", message: `${round}${big}` });
+  for (let round = 1; round <= MAX_ROUNDS; round++) await peer.consult({ session: SESSION, topic: "big", message: `${round}${big}` });
   const third = calls[3].input;
   // 第 3 轮时 old 已被整段丢弃，big 的前两轮保留。
   assert.ok(third.every((turn) => !turn.content.includes("[Topic: old")));
-  assert.match(third.at(-1).content, /^\[Topic: big · round 3\/3\]/);
+  assert.match(third.at(-1).content, /^\[Topic: big · round 3\/10\]/);
   await peer.consult({ session: SESSION, topic: "newer", message: "q" });
-  const sent = calls[4].input;
+  const sent = calls[MAX_ROUNDS + 1].input;
   // 只剩 big 一个 topic 仍超限：逐轮裁剪最旧回合，至少保留最后一轮，不清空历史。
   assert.ok(sent.length >= 3);
-  assert.match(sent.at(-3).content, /^\[Topic: big · round 3\/3\]/);
+  assert.match(sent.at(-3).content, /^\[Topic: big · round 10\/10\]/);
   assert.ok(Buffer.byteLength(JSON.stringify(sent.slice(0, -1))) <= 200 * 1024 + 64 * 1024);
-  // big 的第 1 轮已被裁掉，但轮次按记录的最大值计算，第 4 次仍被拒绝。
+  // big 的前面各轮已被裁掉，但轮次按记录的最大值计算，超出上限的一次仍被拒绝。
   const fourth = await peer.consult({ session: SESSION, topic: "big", message: "again" });
-  assert.match(fourth.text, /already been discussed for 3 rounds/);
-  assert.equal(calls.length, 5);
+  assert.match(fourth.text, /already been discussed for 10 rounds/);
+  assert.equal(calls.length, MAX_ROUNDS + 2);
 });
 
 test("cleanup removes sessions idle past the retention period and keeps everything when it is 0", async () => {
