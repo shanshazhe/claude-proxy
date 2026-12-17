@@ -808,6 +808,9 @@ test("Peer Consult toggle, model and consultation APIs require the page guards a
     disable: async () => { calls.push("disable"); enabled = false; return { ok: true, changed: true }; } };
   const consultPeerModels = { getStatus: async () => ({ model: null, defaultModel: "gpt-6-luna", models: ["gpt-6-luna"] }),
     configure: async (patch) => { calls.push(patch); return { model: patch.consultPeerModel, defaultModel: "gpt-6-luna", models: ["gpt-6-luna"] }; } };
+  let second = null;
+  const consultPeerSecondModels = { getStatus: async () => ({ model: second, defaultModel: "gpt-6-luna", models: ["gpt-6-luna", "claude-haiku-5.5"] }),
+    configure: async (patch) => { calls.push(patch); second = patch.consultPeerSecondModel; return { model: second, defaultModel: "gpt-6-luna", models: ["gpt-6-luna", "claude-haiku-5.5"] }; } };
   const consultations = { list: () => ({ sessions: [{ id, lastTopic: "t" }] }), read: (value) => value === id ? { id, turns: [] } : null,
     clear: async () => { calls.push("clear"); return 2; } };
   const consultRetention = { getStatus: () => ({ retentionDays: 30, retentionOptions: [7, 30, 0] }),
@@ -817,7 +820,7 @@ test("Peer Consult toggle, model and consultation APIs require the page guards a
     configure: (prompt) => { custom = prompt; return { prompt: custom || "default", customPrompt: custom !== null }; } };
   let reviewEnabled = false;
   const consultReview = { getStatus: () => reviewEnabled, configure: (value) => { reviewEnabled = value; return value; } };
-  const { port, api } = await fixture(t, { consultPeer, consultPeerModels, consultations, consultRetention, consultPrompt, consultReview });
+  const { port, api } = await fixture(t, { consultPeer, consultPeerModels, consultPeerSecondModels, consultations, consultRetention, consultPrompt, consultReview });
   const reviewPost = (body, headers) => api("/api/auth/consult-peer/review/configure", { method: "POST", body: JSON.stringify(body), headers });
   assert.equal((await reviewPost({ enabled: "yes" })).status, 400);
   assert.equal((await reviewPost({ enabled: true, extra: 1 })).status, 400);
@@ -850,6 +853,13 @@ test("Peer Consult toggle, model and consultation APIs require the page guards a
   assert.equal(on.enabled, true);
   assert.equal((await post("/api/auth/consult-peer/models/configure", { model: "x", extra: 1 })).status, 400);
   assert.equal(JSON.parse((await post("/api/auth/consult-peer/models/configure", { model: "gpt-6-luna" })).text).modelSettings.model, "gpt-6-luna");
+  const secondRoute = "/api/auth/consult-peer/second-model/configure";
+  assert.equal(JSON.parse((await api("/api/auth/status")).text).consultPeer.secondModelSettings.model, null);
+  for (const body of [{ model: 3 }, { model: "x", extra: 1 }, {}]) assert.equal((await post(secondRoute, body)).status, 400);
+  assert.equal((await request(port, secondRoute, { method: "POST", body: JSON.stringify({ model: null }) })).status, 403);
+  assert.equal(JSON.parse((await post(secondRoute, { model: "claude-haiku-5.5" })).text).secondModelSettings.model, "claude-haiku-5.5");
+  assert.equal(JSON.parse((await api("/api/auth/status")).text).consultPeer.secondModelSettings.model, "claude-haiku-5.5");
+  assert.equal(JSON.parse((await post(secondRoute, { model: null })).text).secondModelSettings.model, null);
   assert.equal(JSON.parse((await post("/api/auth/consult-peer/configure", { enabled: false })).text).enabled, false);
 
   assert.deepEqual(JSON.parse((await api("/api/auth/consultations")).text), consultations.list());
@@ -858,7 +868,7 @@ test("Peer Consult toggle, model and consultation APIs require the page guards a
   assert.equal((await request(port, "/api/auth/consultations")).status, 403);
   assert.equal((await post("/api/auth/consultations/clear", { all: true })).status, 400);
   assert.deepEqual(JSON.parse((await post("/api/auth/consultations/clear", {})).text), { success: true, removed: 2 });
-  assert.deepEqual(calls, ["enable", { consultPeerModel: "gpt-6-luna" }, "disable", "clear"]);
+  assert.deepEqual(calls, ["enable", { consultPeerModel: "gpt-6-luna" }, { consultPeerSecondModel: "claude-haiku-5.5" }, { consultPeerSecondModel: null }, "disable", "clear"]);
 });
 
 test("Peer Consult disable conflicts report 409 without leaking details", async (t) => {

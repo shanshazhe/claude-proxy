@@ -39,7 +39,7 @@ async function parityGateway(t, { old, route, routes = [route], auth, loadAuth =
     process: { env: {}, platform: process.platform }, console: { log: onLog, warn() {}, error() {} } });
   const stubs = new Map([
     ["lib/model-discovery.js", { createModelDiscovery: () => async () => ({ data: routes }) }],
-    ["lib/online-summary.js", { createOnlineSummary: () => ({ prepare: async (body) => ({ body, stats: {} }), getStatus: () => ({}) }), createSummarySettings: () => ({}), createConsultPeerModelSettings: () => ({}), measureSupersededReads: () => 0, setFeatures: () => {}, RETENTION_OPTIONS: [] }],
+    ["lib/online-summary.js", { createOnlineSummary: () => ({ prepare: async (body) => ({ body, stats: {} }), getStatus: () => ({}) }), createSummarySettings: () => ({}), createConsultPeerModelSettings: () => ({}), createConsultPeerSecondModelSettings: () => ({}), measureSupersededReads: () => 0, setFeatures: () => {}, RETENTION_OPTIONS: [] }],
     ["lib/consult-peer.js", { createConsultPeer: () => ({ cleanup: async () => 0 }), SYSTEM_PROMPT: "" }],
     ["lib/consult-peer-install.js", { createConsultPeerInstaller: () => ({}) }],
     ["lib/summary-model.js", { createSummaryModel: () => ({}) }],

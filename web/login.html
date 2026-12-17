@@ -341,6 +341,10 @@
       <select id="consult-peer-model" disabled></select>
       <p class="hint">Whatever Claude writes in its question (code excerpts, errors) is sent to the selected model's provider. Registers <code>mcpServers.consult-peer</code> in your global Claude config (<code>~/.claude.json</code>); turning it off removes only that entry and keeps saved discussions. Open a new Claude session after changing the toggle; model changes apply immediately.</p>
       <p id="consult-peer-model-status" class="status" role="status" aria-live="polite">Loading peer model settings…</p>
+      <label for="consult-peer-second-model">Second peer (meeting)</label>
+      <select id="consult-peer-second-model" disabled></select>
+      <p class="hint">Optional. When set, every consultation goes to both peers in parallel and Claude gets both replies; in the next round each peer also sees the other's previous reply, so the three of them can discuss. Pick a model from a different provider for more independent opinions. This roughly doubles peer token usage, and the second peer also receives the session's earlier discussion (including earlier review replies). Turning it on or off rebuilds each peer's prompt cache once. Off keeps today's single-peer behavior.</p>
+      <p id="consult-peer-second-model-status" class="status" role="status" aria-live="polite"></p>
       <label for="consult-peer-prompt">Peer system prompt</label>
       <textarea id="consult-peer-prompt" rows="12" spellcheck="false" disabled></textarea>
       <p class="hint">Sent to the peer model as its system prompt on every round. Changes apply to the next consultation; the peer's prompt cache is rebuilt once after a change. Reset restores the built-in reviewer prompt.</p>
@@ -937,7 +941,7 @@
         document.getElementById("online-summary-model").disabled = true;
         document.getElementById("online-summary-threshold").disabled = true;
         document.getElementById("online-summary-retention").disabled = true;
-        for (const id of ["consult-peer-enabled", "consult-peer-review", "consult-peer-model", "consult-peer-retention", "consult-peer-prompt", "consult-peer-prompt-save", "consult-peer-prompt-reset"]) document.getElementById(id).disabled = true;
+        for (const id of ["consult-peer-enabled", "consult-peer-review", "consult-peer-model", "consult-peer-second-model", "consult-peer-retention", "consult-peer-prompt", "consult-peer-prompt-save", "consult-peer-prompt-reset"]) document.getElementById(id).disabled = true;
         if (!consultPeerMessage) setMessage(document.getElementById("consult-peer-status"), "Unable to load Peer Consult status. The setting is disabled.", "error");
         for (const id of ["online-summary-prompt", "online-summary-prompt-save", "online-summary-prompt-reset"]) document.getElementById(id).disabled = true;
         if (!onlineSummaryMessage) setMessage(document.getElementById("online-summary-status"), "Unable to load Online Summary settings.", "error");
@@ -1287,6 +1291,9 @@
     let consultPeerWanted = null;
     let consultPeerModelPending = null;
     let consultPeerModelMessage = null;
+    // undefined = nothing being saved; null = saving "Off".
+    let consultPeerSecondPending;
+    let consultPeerSecondMessage = null;
     let consultPeerRetentionMessage = null;
     let consultPeerPromptEdited = false;
     let consultPeerPromptMessage = null;
@@ -1319,6 +1326,7 @@
       else if (settings.available !== true) setMessage(modelStatus, "Peer model settings are unavailable.", "error");
       else if (!selected) setMessage(modelStatus, "No peer model is selected. Log in to ChatGPT or Copilot for automatic selection, or select a model explicitly.", "error");
       else setMessage(modelStatus, `Peer model: ${selected}${settings.model ? "" : " (detected automatically)"}.`, "success");
+      renderConsultPeerSecond(status);
       const promptSettings = status.promptSettings || {};
       const promptBox = document.getElementById("consult-peer-prompt");
       if (!consultPeerPromptEdited) promptBox.value = typeof promptSettings.prompt === "string" ? promptSettings.prompt : "";
@@ -1386,6 +1394,44 @@
       }, () => { consultPeerModelMessage = { text: "Peer model saved. Applies to the next consultation without restarting the proxy.", kind: "success" }; },
       (error) => { consultPeerModelMessage = { text: error.message || "Peer model could not be saved.", kind: "error" }; });
     }
+    // The second peer is off (null) unless the user picks a model; it never falls back to automatic selection.
+    function renderConsultPeerSecond(status) {
+      const settings = status.secondModelSettings || {};
+      const select = document.getElementById("consult-peer-second-model");
+      const models = Array.isArray(settings.models) ? settings.models.filter((model) => typeof model === "string") : [];
+      const chosen = consultPeerSecondPending !== undefined ? consultPeerSecondPending : settings.model || null;
+      if (chosen && !models.includes(chosen)) models.unshift(chosen);
+      const off = document.createElement("option");
+      off.value = "";
+      off.textContent = "Off (single peer)";
+      select.replaceChildren(off, ...models.map((model) => {
+        const option = document.createElement("option");
+        option.value = model;
+        option.textContent = model;
+        return option;
+      }));
+      select.value = chosen || "";
+      select.disabled = consultPeerBusy || settings.available !== true || status.enabled !== true;
+      const element = document.getElementById("consult-peer-second-model-status");
+      if (consultPeerSecondPending !== undefined) setMessage(element, "Saving second peer…");
+      else if (consultPeerSecondMessage) setMessage(element, consultPeerSecondMessage.text, consultPeerSecondMessage.kind);
+      else if (settings.available !== true) setMessage(element, "Second peer settings are unavailable.", "error");
+      else setMessage(element, chosen ? `Meeting on: Peer A and Peer B (${chosen}) answer in parallel.` : "Off: one peer answers.", chosen ? "success" : "");
+    }
+    function saveConsultPeerSecond(model) {
+      if (consultPeerBusy) return;
+      consultPeerSecondPending = model; consultPeerSecondMessage = null;
+      return saveConsultPeer("/api/auth/consult-peer/second-model/configure", { model }, (result) => {
+        if (result.success !== true || !result.secondModelSettings) throw new Error("Second peer was not saved.");
+        lastConsultPeer = { ...lastConsultPeer, secondModelSettings: result.secondModelSettings };
+      }, () => {
+        consultPeerSecondPending = undefined;
+        consultPeerSecondMessage = { text: model ? "Second peer saved. The next consultation goes to both peers." : "Second peer turned off.", kind: "success" };
+      }, (error) => {
+        consultPeerSecondPending = undefined;
+        consultPeerSecondMessage = { text: error.message || "Second peer could not be saved.", kind: "error" };
+      });
+    }
     function saveConsultPeerPrompt(prompt) {
       consultPeerPromptMessage = null;
       return saveConsultPeer("/api/auth/consult-peer/prompt/configure", { prompt }, (result) => {
@@ -1415,6 +1461,12 @@
         setMessage(status, result.reviewEnabled ? "Read-only repository access enabled." : "Read-only repository access disabled.", "success");
       } catch (error) { setMessage(status, error.message || "Review setting could not be saved.", "error"); }
       finally { consultPeerBusy = false; await refreshStatus(); }
+    });
+    document.getElementById("consult-peer-second-model").addEventListener("change", () => {
+      const select = document.getElementById("consult-peer-second-model");
+      if (select.disabled || consultPeerBusy) return;
+      if (select.value && !lastConsultPeer?.secondModelSettings?.models?.includes(select.value)) { renderConsultPeer(lastConsultPeer || {}); return; }
+      return saveConsultPeerSecond(select.value || null);
     });
     document.getElementById("consult-peer-model").addEventListener("change", () => {
       const select = document.getElementById("consult-peer-model");
@@ -1475,34 +1527,52 @@
     function renderTurn(turn) {
       const block = document.createElement("article");
       block.className = "consult-turn";
+      const peerB = turn.peerB && typeof turn.peerB === "object" && typeof turn.peerB.reply === "string" ? turn.peerB : null;
+      const models = [typeof turn.reply === "string" ? turn.model : "", peerB ? peerB.model : ""].filter(Boolean).join(" + ");
       const heading = document.createElement("h3");
-      heading.textContent = `${turn.topic} · round ${turn.round}/10 · ${turn.model}${typeof turn.effort === "string" ? " · requested effort " + turn.effort : ""}${Number.isFinite(turn.at) ? " · " + new Date(turn.at).toLocaleString() : ""}`;
+      heading.textContent = `${turn.topic} · round ${turn.round}/10 · ${models}${typeof turn.effort === "string" ? " · requested effort " + turn.effort : ""}${Number.isFinite(turn.at) ? " · " + new Date(turn.at).toLocaleString() : ""}`;
       const question = document.createElement("pre");
       question.textContent = `Claude:\n${turn.message}`;
       const answer = document.createElement("pre");
-      answer.textContent = `Peer:\n${turn.reply}`;
+      answer.textContent = peerB ? `Peer A (${turn.model || "no reply"}):\n${typeof turn.reply === "string" ? turn.reply : "(did not answer this round)"}` : `Peer:\n${turn.reply}`;
       block.append(heading, question, answer);
+      if (peerB) {
+        const other = document.createElement("pre");
+        other.textContent = `Peer B (${peerB.model}):\n${peerB.reply}`;
+        block.append(other);
+      }
       return block;
     }
     function renderLiveTurn(current) {
       const block = document.createElement("article");
       block.className = "consult-turn consult-live";
+      const meeting = Boolean(current.second && typeof current.second === "object");
       const heading = document.createElement("h3");
       const seconds = Number.isFinite(current.startedAt) ? Math.round((Date.now() - current.startedAt) / 1000) : 0;
-      heading.textContent = `${current.topic} · round ${current.round}/10 · ${current.model} · ${seconds}s`;
+      heading.textContent = `${current.topic} · round ${current.round}/10 · ${meeting ? `${current.model} + ${current.second.model}` : current.model} · ${seconds}s`;
       const question = document.createElement("pre");
       question.textContent = `Claude:\n${current.message}`;
-      const details = document.createElement("details");
-      details.open = consultThinkingOpen;
-      details.addEventListener("toggle", () => { consultThinkingOpen = details.open; });
-      const summary = document.createElement("summary");
-      summary.textContent = `Peer thinking (${(current.thinking || "").length} chars; display only, never sent to Claude)`;
-      const thinking = document.createElement("pre");
-      thinking.textContent = current.thinking || "(no thinking streamed yet)";
-      details.append(summary, thinking);
+      block.append(heading, question);
+      // Meetings show only the two replies as they stream; thinking is shown for a single peer.
+      if (!meeting) {
+        const details = document.createElement("details");
+        details.open = consultThinkingOpen;
+        details.addEventListener("toggle", () => { consultThinkingOpen = details.open; });
+        const summary = document.createElement("summary");
+        summary.textContent = `Peer thinking (${(current.thinking || "").length} chars; display only, never sent to Claude)`;
+        const thinking = document.createElement("pre");
+        thinking.textContent = current.thinking || "(no thinking streamed yet)";
+        details.append(summary, thinking);
+        block.append(details);
+      }
       const answer = document.createElement("pre");
-      answer.textContent = `Peer:\n${current.reply || "…"}`;
-      block.append(heading, question, details, answer);
+      answer.textContent = meeting ? `Peer A (${current.model}):\n${current.reply || "…"}` : `Peer:\n${current.reply || "…"}`;
+      block.append(answer);
+      if (meeting) {
+        const other = document.createElement("pre");
+        other.textContent = `Peer B (${current.second.model}):\n${current.second.reply || "…"}`;
+        block.append(other);
+      }
       return block;
     }
     async function loadConsult(entry, polling = false) {
@@ -1548,7 +1618,17 @@
         button.disabled = false;
       }
     }
-    document.getElementById("consults-refresh").addEventListener("click", refreshConsults);
+    // The button also reloads the open discussion and says when it refreshed, so a click is visible even when nothing changed.
+    document.getElementById("consults-refresh").addEventListener("click", async () => {
+      const button = document.getElementById("consults-refresh");
+      const status = document.getElementById("consults-status");
+      button.disabled = true;
+      setMessage(status, "Refreshing…");
+      await refreshConsults();
+      if (selectedConsult) await loadConsult({ id: selectedConsult }, true);
+      button.disabled = false;
+      if (status.dataset.kind !== "error") status.textContent += ` Refreshed at ${new Date().toLocaleTimeString()}.`;
+    });
     document.getElementById("consults-clear").addEventListener("click", clearConsults);
 
     document.getElementById("snapshots-refresh").addEventListener("click", refreshSnapshots);

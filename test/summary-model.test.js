@@ -326,7 +326,9 @@ test("review never runs on a peer whose route lacks tools, even if the model cha
   const model = createSummaryModel({ getAvailableModels: async () => ({ data: [{ id: "nvidia/no-tools", api: "openai-completions", owned_by: "nvidia", supports_tools: false }] }),
     requestModelImpl: async (body) => { sent.push(body); return { content: [{ type: "text", text: "prose without reading" }] }; } });
   const review = { available: () => true, open: async () => async () => "file" };
-  assert.equal(await model.complete({ system: "s", input: [{ role: "user", content: "q" }], model: "nvidia/no-tools", cacheKey: "k", review }), null);
+  // 带原因的"审查不可用"，而不是看起来像超时的 null；模型从未被调用。
+  await assert.rejects(model.complete({ system: "s", input: [{ role: "user", content: "q" }], model: "nvidia/no-tools", cacheKey: "k", review }),
+    { code: "REVIEW_UNAVAILABLE", message: /nvidia\/no-tools: the model does not support tools/ });
   assert.equal(sent.length, 0);
 });
 

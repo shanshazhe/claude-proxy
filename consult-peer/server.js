@@ -58,6 +58,8 @@ function consult(args, progressToken) {
     const body = JSON.stringify({ session: SESSION, topic: args?.topic, message: args?.message, reviewRoot: args?.reviewRoot, reviewSource: args?.reviewSource, effort: args?.effort });
     const started = Date.now();
     let thinking = "";
+    // 会议模式下代理在说话一方切换时给片段加 "\n[Peer X] "；尾部只显示最后一小段，标签可能已滚出，所以记住最近的一位并写进标题。
+    let speaker = null;
     let count = 0;
     let lastSent = 0;
     const report = (force = false) => {
@@ -68,7 +70,7 @@ function consult(args, progressToken) {
       const seconds = Math.round((now - started) / 1000);
       const tail = thinking.replace(/\s+/g, " ").trim().slice(-PROGRESS_TAIL_CHARS);
       send({ method: "notifications/progress", params: { progressToken, progress: ++count,
-        message: tail ? `Peer thinking (${seconds}s): …${tail}` : `Waiting for the peer model (${seconds}s)…` } });
+        message: tail ? `Peer thinking (${seconds}s${speaker ? `, Peer ${speaker}` : ""}): …${tail}` : `Waiting for the peer model (${seconds}s)…` } });
     };
     const heartbeat = setInterval(() => report(true), 5000);
     const done = (value) => { clearInterval(heartbeat); resolve(value); };
@@ -82,6 +84,7 @@ function consult(args, progressToken) {
         let data;
         try { data = JSON.parse(line); } catch (_) { return; }
         if (typeof data?.thinking === "string") {
+          speaker = /^\n\[Peer ([AB])\] /.exec(data.thinking)?.[1] || speaker;
           thinking = (thinking + data.thinking).slice(-4096);
           report();
         } else final = data;

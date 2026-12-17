@@ -267,3 +267,126 @@ test("an unavailable review returns its explanation, writes nothing and is not l
   assert.deepEqual(warnings.map((event) => event.code), ["review_unavailable"]);
   assert.equal(fs.existsSync(root) ? fs.readdirSync(root).length : 0, 0);
 });
+
+test("a second peer turns each round into a parallel meeting with per-peer append-only views", async () => {
+  const calls = [];
+  const { root, peer } = setup({ getSecondModel: () => "peer-b",
+    complete: async (request) => { calls.push(request); return { model: request.model || "peer-a", text: `${request.model === "peer-b" ? "B" : "A"} says ${calls.length}` }; } });
+  const first = await peer.consult({ session: SESSION, topic: "t", message: "Q1" });
+  assert.match(first.text, /^Peer review from two peers \(topic "t", round 1\/10\):\n\nPeer A \(peer-model\):\nA says \d\n\nPeer B \(peer-b\):\nB says \d/);
+  assert.match(first.text, /decide from the evidence, not by majority/);
+  const [a1, b1] = calls;
+  assert.equal(a1.model, "peer-model");
+  assert.equal(b1.model, "peer-b");
+  assert.notEqual(a1.cacheKey, b1.cacheKey);
+  assert.notEqual(a1.cacheKey, id);
+  assert.match(a1.system, /You are Peer A; Peer B answers/);
+  assert.match(b1.system, /You are Peer B; Peer A answers/);
+  assert.doesNotMatch(a1.system + b1.system, /peer-b|peer-model/);
+  await peer.consult({ session: SESSION, topic: "t", message: "Q2" });
+  const [a2, b2] = calls.slice(2);
+  // 每一位的第二轮请求 = 第一轮请求 + 自己的回答 + 新的 user 块（带对方上一轮的回答）。
+  for (const [before, after, own, other] of [[a1, a2, "A", "B"], [b1, b2, "B", "A"]]) {
+    assert.deepEqual(after.input.slice(0, before.input.length), before.input);
+    assert.equal(after.input.length, before.input.length + 2);
+    assert.match(after.input[1].content, new RegExp(`^${own} says`));
+    assert.match(after.input[2].content, new RegExp(`^\\[Peer ${other} · topic t · round 1 · written in parallel with your reply\\]\\n${other} says \\d\\n\\n\\[Topic: t · round 2/10\\]\\n\\nQ2$`));
+    assert.equal(after.system, before.system);
+    assert.equal(after.cacheKey, before.cacheKey);
+  }
+  const saved = JSON.parse(fs.readFileSync(path.join(root, `${id}.json`), "utf8"));
+  assert.equal(saved.turns[0].model, "peer-model");
+  assert.equal(saved.turns[0].peerB.model, "peer-b");
+});
+
+test("in a meeting one failed peer keeps the round, with a fixed placeholder that preserves alternation", async () => {
+  const calls = [];
+  const warnings = [];
+  const { peer } = setup({ getSecondModel: () => "peer-b", onWarning: (event) => warnings.push(event),
+    complete: async (request) => { calls.push(request); return request.model === "peer-b" && calls.length <= 2 ? null : { model: request.model, text: `ok ${calls.length}` }; } });
+  const first = await peer.consult({ session: SESSION, topic: "t", message: "Q1" });
+  assert.match(first.text, /Peer A \(peer-model\):\nok \d\n\nPeer B did not answer this round/);
+  assert.deepEqual(warnings, [{ code: "model_failed", round: 1, ms: warnings[0].ms, peer: "B" }]);
+  await peer.consult({ session: SESSION, topic: "t", message: "Q2" });
+  const b2 = calls.find((request, i) => i >= 2 && request.model === "peer-b");
+  assert.deepEqual(b2.input.map((message) => message.role), ["user", "assistant", "user"]);
+  assert.equal(b2.input[1].content, "[No reply was recorded]");
+  // A 失败时 B 的回答不能被丢掉；两位都失败才不写入。
+  const both = setup({ getSecondModel: () => "peer-b", complete: async () => null });
+  assert.match((await both.peer.consult({ session: SESSION, topic: "t", message: "Q" })).text, /did not answer/);
+  assert.equal(fs.existsSync(both.root) ? fs.readdirSync(both.root).length : 0, 0);
+});
+
+test("single-peer requests are byte-identical with or without peerB history, and turning B off keeps the discussion", async () => {
+  const { calls, peer } = setup();
+  await peer.consult({ session: SESSION, topic: "t", message: "Q1" });
+  assert.equal(calls[0].cacheKey, id);
+  assert.doesNotMatch(calls[0].system, /meeting/);
+  let second = "peer-b";
+  const calls2 = [];
+  const mixed = setup({ getSecondModel: () => second,
+    complete: async (request) => { calls2.push(request); return request.model === "peer-model" ? null : { model: request.model, text: "B only" }; } });
+  await mixed.peer.consult({ session: SESSION, topic: "t", message: "Q1" });
+  second = null;
+  await mixed.peer.consult({ session: SESSION, topic: "t", message: "Q2" });
+  const last = calls2.at(-1);
+  assert.equal(last.cacheKey, id);
+  assert.deepEqual(last.input.map((message) => message.content), ["[Topic: t · round 1/10]\n\nQ1", "[No reply was recorded]", "[Topic: t · round 2/10]\n\nQ2"]);
+});
+
+test("meeting peers start in parallel, and one peer's unavailable review keeps the other's answer", async () => {
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const started = [];
+  const { peer } = setup({ getSecondModel: () => "peer-b",
+    complete: async (request) => { started.push(request.model); await gate; return { model: request.model, text: `from ${request.model}` }; } });
+  const pending = peer.consult({ session: SESSION, topic: "t", message: "Q" });
+  await new Promise((resolve) => setImmediate(resolve));
+  // 两位在任何一位返回之前都已经开始。
+  assert.deepEqual(started.sort(), ["peer-b", "peer-model"]);
+  release();
+  assert.match((await pending).text, /Peer A \(peer-model\):\nfrom peer-model\n\nPeer B \(peer-b\):\nfrom peer-b/);
+
+  const warnings = [];
+  const partial = setup({ getSecondModel: () => "peer-b", onWarning: (event) => warnings.push(event),
+    complete: async (request) => { if (request.model === "peer-b") throw Object.assign(new Error("Git is not installed"), { code: "REVIEW_UNAVAILABLE" });
+      return { model: request.model, text: "A reviewed" }; } });
+  const result = await partial.peer.consult({ session: SESSION, topic: "r", message: "m" }, { review: { scope: "/repo", available: () => true } });
+  assert.match(result.text, /Peer A \(peer-model\):\nA reviewed\n\nPeer B could not review this round: Git is not installed/);
+  assert.deepEqual(warnings, [{ code: "review_unavailable", round: 1, peer: "B" }]);
+});
+
+test("meeting thinking progress is labeled only when the speaking peer changes; single-peer progress is unchanged", async () => {
+  const forwarded = [];
+  const { peer } = setup({ getSecondModel: () => "peer-b",
+    complete: async (request) => {
+      const own = request.model === "peer-b" ? "B" : "A";
+      request.onThinking(`${own}1 `);
+      await new Promise((resolve) => setImmediate(resolve));
+      request.onThinking(`${own}2 `);
+      request.onThinking(`${own}3 `);
+      return { model: request.model, text: "ok" };
+    } });
+  await peer.consult({ session: SESSION, topic: "t", message: "Q" }, { onThinking: (text) => forwarded.push(text) });
+  assert.deepEqual(forwarded, ["\n[Peer A] A1 ", "\n[Peer B] B1 ", "\n[Peer A] A2 ", "A3 ", "\n[Peer B] B2 ", "B3 "]);
+  const single = [];
+  const one = setup({ complete: async (request) => { request.onThinking("x"); request.onThinking("y"); return { model: "m", text: "ok" }; } });
+  await one.peer.consult({ session: SESSION, topic: "t", message: "Q" }, { onThinking: (text) => single.push(text) });
+  assert.deepEqual(single, ["x", "y"]);
+});
+
+test("a meeting reports why a peer could not review instead of calling it a timeout", async () => {
+  const warnings = [];
+  const unsupported = Object.assign(new Error("Read-only code review is unavailable for tool-less: the model does not support tools. Choose another peer model for code review."), { code: "REVIEW_UNAVAILABLE" });
+  const { peer } = setup({ getSecondModel: () => "tool-less", onWarning: (event) => warnings.push(event),
+    complete: async (request) => { if (request.model === "tool-less") throw unsupported; return { model: request.model, text: "A reviewed" }; } });
+  const review = { scope: "/repo", available: () => true };
+  const result = await peer.consult({ session: SESSION, topic: "r", message: "m" }, { review });
+  assert.match(result.text, /Peer A \(peer-model\):\nA reviewed\n\nPeer B could not review this round: .*does not support tools/);
+  assert.deepEqual(warnings, [{ code: "review_unavailable", round: 1, peer: "B" }]);
+  // 两位都被挡住：逐位说明原因，日志也带上是哪一位。
+  const both = setup({ getSecondModel: () => "tool-less", onWarning: (event) => warnings.push(event), complete: async () => { throw unsupported; } });
+  const blocked = await both.peer.consult({ session: SESSION, topic: "r", message: "m" }, { review });
+  assert.match(blocked.text, /^Peer A: Read-only code review is unavailable.*\nPeer B: Read-only code review is unavailable/);
+  assert.deepEqual(warnings.slice(1).map((event) => event.peer), ["A", "B"]);
+});

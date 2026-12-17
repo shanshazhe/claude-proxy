@@ -10,7 +10,7 @@ const { withClientSafeguardResults } = require("../lib/mock-safeguards");
 const { selectModel, catalogModelId, toGatewayModels } = require("../lib/model-routing");
 const { createModelDiscovery } = require("../lib/model-discovery");
 const { parseWebSearchRequest, runWebSearch, toAnthropicMessage, toAnthropicEvents } = require("../lib/web-search");
-const { createOnlineSummary, createSummarySettings, createConsultPeerModelSettings, measureSupersededReads,
+const { createOnlineSummary, createSummarySettings, createConsultPeerModelSettings, createConsultPeerSecondModelSettings, measureSupersededReads,
   setFeatures: setGatewayFeatures, RETENTION_OPTIONS } = require("../lib/online-summary");
 const { createSummaryModel, DEFAULT_PROMPT: DEFAULT_SUMMARY_PROMPT } = require("../lib/summary-model");
 const { defaultStore: credentialStore } = require("../lib/credential-store");
@@ -68,6 +68,7 @@ const consultPeer = createConsultPeer({
   complete: (request) => summaryModel.complete(request),
   isEnabled: () => onlineSummary.getStatus().consultPeer === true,
   getModel: () => onlineSummary.getStatus().consultPeerModel,
+  getSecondModel: () => onlineSummary.getStatus().consultPeerSecondModel,
   getPrompt: () => onlineSummary.getStatus().consultPeerPrompt,
   getRetentionDays: () => onlineSummary.getStatus().consultRetentionDays,
   onEvent: (details) => logEvent("consult-peer", "Peer consulted", details),
@@ -736,6 +737,7 @@ const authRouter = createAuthRouter({
     defaultPrompt: DEFAULT_SUMMARY_PROMPT }),
   consultPeer: createConsultPeerInstaller({ configRoot: getClaudeConfigRoot(), port: PORT }),
   consultPeerModels: createConsultPeerModelSettings({ getDefaultModel: summaryModel.getDefaultModel, listModels: summaryModel.listConsultModels }),
+  consultPeerSecondModels: createConsultPeerSecondModelSettings({ getDefaultModel: summaryModel.getDefaultModel, listModels: summaryModel.listConsultModels }),
   consultations: consultPeer,
   consultReview: {
     getStatus: () => onlineSummary.getStatus().consultPeerReview === true,

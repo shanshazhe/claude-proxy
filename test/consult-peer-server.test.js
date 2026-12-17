@@ -113,3 +113,27 @@ test("streams peer thinking as progress notifications but returns only the answe
   await server.call("tools/call", { name: "consult_peer", arguments: { topic: "t", message: "m" } });
   assert.equal(server.notifications.length, before);
 });
+
+test("meeting progress keeps naming the current speaker after its label scrolls out of the tail", async (t) => {
+  const proxy = http.createServer((req, res) => {
+    req.resume();
+    req.on("end", () => {
+      res.writeHead(200, { "Content-Type": "application/x-ndjson" });
+      res.write(JSON.stringify({ thinking: "\n[Peer B] short note. " }) + "\n");
+      res.write(JSON.stringify({ thinking: "\n[Peer A] " + "weighing the cache prefix ".repeat(30) }) + "\n");
+      // 进度每秒最多发一次：等过节流间隔再发下一段。正文里出现的 "[Peer B]" 不在片段开头，不算换人。
+      setTimeout(() => {
+        res.write(JSON.stringify({ thinking: "as [Peer B] said earlier. " }) + "\n");
+        res.end(JSON.stringify({ text: "done" }) + "\n");
+      }, 1100);
+    });
+  });
+  await new Promise((resolve) => proxy.listen(0, "127.0.0.1", resolve));
+  t.after(() => proxy.close());
+  const server = startServer(`http://127.0.0.1:${proxy.address().port}/v1/consult`);
+  t.after(() => server.child.kill());
+  await server.call("tools/call", { name: "consult_peer", arguments: { topic: "t", message: "m" }, _meta: { progressToken: "tok-2" } });
+  const last = server.notifications.filter((item) => item.params?.progressToken === "tok-2").at(-1);
+  assert.match(last.params.message, /^Peer thinking \(\d+s, Peer A\): …/);
+  assert.doesNotMatch(last.params.message.split("): …")[1], /\[Peer A\]/);
+});

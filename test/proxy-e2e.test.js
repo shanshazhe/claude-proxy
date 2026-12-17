@@ -134,7 +134,8 @@ for (const platform of ["mac", "windows"]) {
           createOnlineSummary: (options) => observations.createOnlineSummary({
             ...options, configFile: path.join(root, "features.json"), archiveRoot: path.join(root, "observations") }),
           createSummarySettings: (options) => observations.createSummarySettings({ ...options, configFile: path.join(root, "features.json") }),
-          createConsultPeerModelSettings: (options) => observations.createConsultPeerModelSettings({ ...options, configFile: path.join(root, "features.json") }) };
+          createConsultPeerModelSettings: (options) => observations.createConsultPeerModelSettings({ ...options, configFile: path.join(root, "features.json") }),
+          createConsultPeerSecondModelSettings: (options) => observations.createConsultPeerSecondModelSettings({ ...options, configFile: path.join(root, "features.json") }) };
         if (name === "../lib/pi-model") return { requestPiModel: (body, options) => requestPiModel(body, {
           ...options, fetchImpl: body.model.startsWith("claude-") ? copilotFetch : openaiFetch,
           loadAuth: async () => body.model.startsWith("claude-")
