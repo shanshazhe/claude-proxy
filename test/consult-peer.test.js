@@ -257,3 +257,13 @@ test("worktree and index reviews of the same repository keep separate histories"
   assert.ok(!JSON.stringify(calls[1].input).includes("worktree question"));
   assert.equal(fs.readdirSync(root).length, 2);
 });
+
+test("an unavailable review returns its explanation, writes nothing and is not logged as a model failure", async () => {
+  const warnings = [];
+  const { root, peer } = setup({ onWarning: (event) => warnings.push(event),
+    complete: async () => { throw Object.assign(new Error("Read-only code review is unavailable: reviewRoot is not a Git repository."), { code: "REVIEW_UNAVAILABLE" }); } });
+  const result = await peer.consult({ session: SESSION, topic: "r", message: "m" }, { review: { scope: "/repo", available: () => true } });
+  assert.equal(result.text, "Read-only code review is unavailable: reviewRoot is not a Git repository.");
+  assert.deepEqual(warnings.map((event) => event.code), ["review_unavailable"]);
+  assert.equal(fs.existsSync(root) ? fs.readdirSync(root).length : 0, 0);
+});

@@ -242,3 +242,38 @@ test("diff stays bounded for heavily changed files, keeps trailing whitespace an
   assert.match(await execute("diff", { path: "space.txt" }), /\+new  $/);
   assert.match(await execute("diff", { path: "old" }), /missing from the review snapshot .*: old\/a\.js$/m);
 });
+
+test("reviews that cannot start explain why: Git missing, not a repository, or not the repository root", async (t) => {
+  const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "peer-unavailable-")));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const plain = path.join(base, "plain");
+  fs.mkdirSync(plain);
+  const open = (root, run) => createRepoReview({ root: resolveReviewRoot(root), ...(run ? { run } : {}) });
+  const expect = (pattern) => (error) => error.code === "REVIEW_UNAVAILABLE" && pattern.test(error.message);
+  await assert.rejects(open(plain), expect(/could not find a working tree at reviewRoot.*omit reviewRoot/));
+  execFileSync("git", ["init", "--quiet", "--bare", path.join(base, "bare.git")]);
+  await assert.rejects(open(path.join(base, "bare.git")), expect(/could not find a working tree/));
+  // 普通 git 报错里含有 xcrun 字样的路径，不能当成没装 Git。
+  await assert.rejects(open(plain, async () => { throw Object.assign(new Error("Command failed"), { code: 128,
+    stderr: Buffer.from("fatal: not a git repository (or any of the parent directories): /tmp/xcrun/project") }); }),
+    expect(/could not find a working tree/));
+  await assert.rejects(open(plain, async () => { throw Object.assign(new Error("spawn git ENOENT"), { code: "ENOENT" }); }),
+    expect(/Git is not installed.*xcode-select --install.*omit reviewRoot/i));
+  // macOS 没装 Command Line Tools 时 /usr/bin/git 的占位程序。
+  await assert.rejects(open(plain, async () => { throw Object.assign(new Error("Command failed"), { code: 1,
+    stderr: Buffer.from("xcrun: error: invalid active developer path (/Library/Developer/CommandLineTools), missing xcrun") }); }),
+    expect(/Git is not installed/));
+  const repo = path.join(base, "repo");
+  fs.mkdirSync(path.join(repo, "src"), { recursive: true });
+  execFileSync("git", ["-C", repo, "init", "--quiet"]);
+  await assert.rejects(open(path.join(repo, "src")), (error) => error.code === "REVIEW_UNAVAILABLE" &&
+    error.message.includes(`must be the Git repository root ${JSON.stringify(repo)}`));
+  // 仓库名以空格结尾时，根目录仍能正确识别。
+  const spaced = path.join(base, "proj ");
+  fs.mkdirSync(spaced);
+  execFileSync("git", ["-C", spaced, "init", "--quiet"]);
+  await open(spaced);
+  // 超时等其他失败不归为环境问题。
+  await assert.rejects(open(plain, async () => { throw Object.assign(new Error("timed out"), { killed: true, code: null,
+    stderr: Buffer.from("xcrun: error: partial output") }); }), (error) => error.code !== "REVIEW_UNAVAILABLE");
+});

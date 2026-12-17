@@ -329,3 +329,10 @@ test("review never runs on a peer whose route lacks tools, even if the model cha
   assert.equal(await model.complete({ system: "s", input: [{ role: "user", content: "q" }], model: "nvidia/no-tools", cacheKey: "k", review }), null);
   assert.equal(sent.length, 0);
 });
+
+test("a review that cannot open passes its explanation through instead of returning null", async () => {
+  const model = createSummaryModel({ getAvailableModels: async () => ({ data: [] }), requestModelImpl: async () => assert.fail("no model call") });
+  const review = { available: () => true, open: async () => { throw Object.assign(new Error("Git is not installed"), { code: "REVIEW_UNAVAILABLE" }); } };
+  await assert.rejects(model.complete({ system: "s", input: [{ role: "user", content: "q" }], model: "gpt-6.2-sol", cacheKey: "k".repeat(64), review }),
+    { code: "REVIEW_UNAVAILABLE", message: "Git is not installed" });
+});
