@@ -361,11 +361,12 @@ test("meeting peers start in parallel, and one peer's unavailable review keeps t
   const gate = new Promise((resolve) => { release = resolve; });
   const started = [];
   const { peer } = setup({ getSecondModel: () => "peer-b",
-    complete: async (request) => { started.push(request.model); await gate; return { model: request.model, text: `from ${request.model}` }; } });
+    complete: async (request) => { started.push(request); await gate; return { model: request.model, text: `from ${request.model}` }; } });
   const pending = peer.consult({ session: SESSION, topic: "t", message: "Q" });
   await new Promise((resolve) => setImmediate(resolve));
-  // 两位在任何一位返回之前都已经开始。
-  assert.deepEqual(started.sort(), ["peer-b", "peer-model"]);
+  // 两位在任何一位返回之前都已经开始，各自有 20 分钟。
+  assert.deepEqual(started.map((request) => request.model).sort(), ["peer-b", "peer-model"]);
+  assert.deepEqual(started.map((request) => request.timeoutMs), [1200000, 1200000]);
   release();
   assert.match((await pending).text, /Peer A \(peer-model\):\nfrom peer-model\n\nPeer B \(peer-b\):\nfrom peer-b/);
 

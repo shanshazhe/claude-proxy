@@ -9,8 +9,8 @@ const path = require("path");
 
 const SESSION = crypto.randomUUID();
 const ENDPOINT = new URL(process.env.CONSULT_PEER_URL || "http://127.0.0.1:8082/v1/consult");
-const REQUEST_TIMEOUT_MS = Number(process.env.CONSULT_PEER_TIMEOUT_MS) || 660000;
-// 必须长于代理端讨论超时（600 秒），否则代理还在等讨论模型时这里先放弃。
+// 默认 21 分钟，长于代理端每位 Peer 的 20 分钟时限，避免在等模型时先断开。
+const REQUEST_TIMEOUT_MS = Number(process.env.CONSULT_PEER_TIMEOUT_MS) || 1260000;
 // 握手时返回的说明会进入 Claude Code 的 system prompt（# MCP Server Instructions），整个会话保持不变。
 const INSTRUCTIONS = [
   "consult_peer gives you a second opinion from a different model. Call it on your own initiative, without waiting to be asked,",

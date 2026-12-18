@@ -1632,24 +1632,26 @@
       const heading = document.createElement("h3");
       const question = document.createElement("pre");
       block.append(heading, question);
-      let summary, thinking, other;
-      // Meetings show only the two replies as they stream; thinking is shown for a single peer.
-      if (!meeting) {
+      const addThinking = () => {
         const details = document.createElement("details");
-        details.open = consultThinkingOpen;
-        details.addEventListener("toggle", () => { consultThinkingOpen = details.open; });
-        summary = document.createElement("summary");
-        thinking = document.createElement("pre");
-        details.append(summary, thinking);
+        details.open = meeting || consultThinkingOpen;
+        if (!meeting) details.addEventListener("toggle", () => { consultThinkingOpen = details.open; });
+        const summary = document.createElement("summary");
+        const output = document.createElement("pre");
+        details.append(summary, output);
         block.append(details);
-      }
+        return { details, summary, output };
+      };
+      const thinking = addThinking();
       const answer = document.createElement("pre");
       block.append(answer);
+      let otherThinking, other;
       if (meeting) {
+        otherThinking = addThinking();
         other = document.createElement("pre");
         block.append(other);
       }
-      return { block, heading, question, summary, thinking, answer, other };
+      return { block, heading, question, thinking, answer, otherThinking, other };
     }
     function updateLiveConsult(region, current, key, meeting, force) {
       if (key !== (liveConsultCard?.key ?? null)) {
@@ -1657,16 +1659,22 @@
         region.replaceChildren(...(liveConsultCard ? [liveConsultCard.block] : []));
       }
       if (!current) return;
-      const { heading, question, summary, thinking, answer, other } = liveConsultCard;
+      const { heading, question, thinking, answer, otherThinking, other } = liveConsultCard;
       const seconds = Number.isFinite(current.startedAt) ? Math.max(0, Math.round((Date.now() - current.startedAt) / 1000)) : 0;
       setConsultText(heading, `${current.topic} · round ${current.round}/10 · ${meeting ? `${current.model} + ${current.second.model}` : current.model} · ${seconds}s`, force);
       setConsultText(question, `Claude:\n${current.message}`, force);
-      if (summary) {
-        setConsultText(summary, `Peer thinking (${(current.thinking || "").length} chars; display only, never sent to Claude)`, force);
-        setConsultText(thinking, current.thinking || "(no thinking streamed yet)", force);
-      }
+      const updateThinking = ({ details, summary, output }, text, label) => {
+        details.hidden = meeting && !text;
+        if (details.hidden) return;
+        setConsultText(summary, `${label} thinking (${text.length} chars; display only, never sent to Claude)`, force);
+        setConsultText(output, text || "(no thinking streamed yet)", force);
+      };
+      updateThinking(thinking, current.thinking || "", meeting ? "Peer A" : "Peer");
       setConsultText(answer, meeting ? `Peer A (${current.model}):\n${current.reply || "…"}` : `Peer:\n${current.reply || "…"}`, force);
-      if (other) setConsultText(other, `Peer B (${current.second.model}):\n${current.second.reply || "…"}`, force);
+      if (meeting) {
+        updateThinking(otherThinking, current.second.thinking || "", "Peer B");
+        setConsultText(other, `Peer B (${current.second.model}):\n${current.second.reply || "…"}`, force);
+      }
     }
     function resetConsultView() {
       renderedConsultTurns = null;

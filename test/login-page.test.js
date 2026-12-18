@@ -433,6 +433,40 @@ test("Consults polling updates a focused list and live summary without losing fo
   assert.equal(page.run("consultTimer"), null);
 });
 
+test("Consults shows live meeting thinking independently for each peer without recreating the panels", async () => {
+  const round = { topic: "Example", round: 1, startedAt: 1000, model: "model-a", reply: "Reply A",
+    second: { model: "model-b", reply: "Reply B" } };
+  const { page, tick } = await openConsults(async (url) => {
+    if (url.endsWith("/consultations")) return response({ sessions: [{ id: "session-1", live: true }] });
+    if (url.endsWith("/consultations/session-1")) return response({ turns: [], live: round });
+    return response({});
+  });
+  const live = page.element("consult-live");
+  const visibleThinking = () => live.querySelectorAll("details").filter((panel) => !panel.hidden).map((panel) => [
+    panel.querySelectorAll("summary")[0].textContent.split(" (")[0], panel.querySelectorAll("pre")[0].textContent
+  ]);
+  assert.deepEqual(visibleThinking(), []);
+  round.second.thinking = "B starts";
+  await tick(1000);
+  assert.deepEqual(visibleThinking(), [["Peer B thinking", "B starts"]]);
+  const panelB = live.querySelectorAll("details").find((panel) => !panel.hidden);
+  assert.equal(panelB.open, true);
+  panelB.open = false;
+  round.thinking = "A starts";
+  round.second.thinking += " and continues";
+  await tick(1000);
+  assert.deepEqual(visibleThinking(), [["Peer A thinking", "A starts"], ["Peer B thinking", "B starts and continues"]]);
+  const panelA = live.querySelectorAll("details").find((panel) => !panel.hidden);
+  assert.equal(panelA.open, true);
+  assert.equal(live.querySelectorAll("details").at(-1), panelB);
+  assert.equal(panelB.open, false);
+  round.round++;
+  round.thinking = "Only A this round";
+  delete round.second.thinking;
+  await tick(1000);
+  assert.deepEqual(visibleThinking(), [["Peer A thinking", "Only A this round"]]);
+});
+
 for (const selectedRegion of ["consult-history", "consult-live"]) {
   test(`Consults moves a finished round to history atomically with a selection in ${selectedRegion}`, async () => {
     const first = { topic: "Example", round: 1, reply: "Earlier reply" };
