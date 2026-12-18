@@ -6,7 +6,7 @@ const { createModelDiscovery } = require("../lib/model-discovery");
 const { toGatewayModels } = require("../lib/model-routing");
 const { requestPiModel } = require("../lib/pi-model");
 const { getModelCapabilities } = require("../lib/pi-capabilities");
-const { getGatewayModel, loadPiModels } = require("../lib/pi-registry");
+const { getGatewayModel, loadPiModels, setGatewayModels } = require("../lib/pi-registry");
 const { keyProviderChatModels } = require("../lib/pi-key-provider");
 const { chatSse, payloadOf } = require("./helpers/pi-fixture");
 
@@ -268,6 +268,77 @@ test("MiniMax thinking: budget models keep the client's budget, adaptive models 
 test("MiniMax tool_choice none uses the Anthropic object form", async () => {
   const { payload } = (await sendMiniMax("minimax", "MiniMax-M3", { tool_choice: { type: "none" } })).calls[0];
   assert.deepEqual(payload.tool_choice, { type: "none" });
+});
+
+test("OpenRouter discovers only bundled chat models with a key and keeps Claude routes separate from Copilot", async (t) => {
+  const copilot = { id: "claude-haiku-5.5", owned_by: "github-copilot", api: "anthropic-messages" };
+  setGatewayModels([copilot], { owner: copilot.owned_by });
+  t.after(() => setGatewayModels([], { owner: copilot.owned_by }));
+  let auth = {};
+  let upstreamCalls = 0;
+  const discover = createModelDiscovery({ env: {}, store: { readAuth: () => auth },
+    loadAuth: async () => { throw new Error("no OpenAI fixture"); },
+    loadClaudeAuth: async () => { throw new Error("no Copilot fixture"); },
+    fetchImpl: async () => { upstreamCalls++; throw new Error("no upstream catalog calls"); } });
+  const discoverOpenRouter = async () => (await discover({ waitForRefresh: true })).data.filter((row) => row.owned_by === "openrouter");
+  assert.deepEqual(await discoverOpenRouter(), []);
+
+  auth = { openrouter: { type: "api_key", key: "sk-or-fixture" } };
+  discover.invalidate();
+  const rows = await discoverOpenRouter();
+  assert.deepEqual(new Set(rows.map((row) => row.api)), new Set(["openai-completions", "anthropic-messages"]));
+  for (const row of rows) {
+    assert.equal(row.id, `openrouter/${row.upstream_id}`);
+    assert.ok(Number.isSafeInteger(row.context_window) && row.context_window > 0);
+  }
+  const model = "anthropic/openrouter/anthropic/claude-haiku-5.5";
+  const advertised = toGatewayModels({ data: rows }).data.find((row) => row.id === model);
+  assert.equal(advertised.description, "OpenRouter");
+  assert.equal(getGatewayModel(model).owned_by, "openrouter");
+  assert.equal(getGatewayModel("anthropic/claude-haiku-5.5"), copilot);
+
+  auth = {};
+  discover.invalidate();
+  assert.deepEqual(await discoverOpenRouter(), []);
+  assert.equal(getGatewayModel(model), undefined);
+  assert.equal(getGatewayModel("anthropic/claude-haiku-5.5"), copilot);
+  assert.equal(upstreamCalls, 0);
+});
+
+test("OpenRouter streams both chat protocols with its own key and preserves vendor model IDs", async () => {
+  const cases = [
+    { id: "deepseek/deepseek-v4-pro", path: "/api/v1/chat/completions", header: "authorization", value: "Bearer sk-or-fixture",
+      response: () => chatSse({ role: "assistant", content: "OK" }, "stop",
+        { prompt_tokens: 100, completion_tokens: 3, prompt_tokens_details: { cached_tokens: 64 } }), text: "OK" },
+    { id: "anthropic/claude-haiku-5.5", path: "/api/v1/messages", header: "x-api-key", value: "sk-or-fixture",
+      response: () => claudeSse(claudeEvents({ model: "anthropic/claude-haiku-5.5" })), text: "native reply" }
+  ];
+  for (const fixture of cases) {
+    const { id } = fixture;
+    const calls = [];
+    const events = [];
+    const model = `anthropic/openrouter/${id}`;
+    const response = await requestPiModel({ model, max_tokens: 1024, messages: [{ role: "user", content: "Hello" }] }, {
+      route: await route("openrouter", id), env: { OPENROUTER_API_KEY: " sk-or-fixture " },
+      store: { readAuth: () => ({ openrouter: { type: "api_key", key: "unused-saved-key" } }) },
+      onEvent: async (event) => events.push(event.type),
+      fetchImpl: async (url, options) => {
+        calls.push({ url: new URL(url), headers: new Headers(options.headers), payload: payloadOf(options), redirect: options.redirect });
+        return fixture.response();
+      }
+    });
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].url.origin, "https://openrouter.ai");
+    assert.equal(calls[0].url.pathname, fixture.path);
+    assert.equal(calls[0].headers.get(fixture.header), fixture.value);
+    assert.equal(calls[0].redirect, "error");
+    assert.equal(calls[0].payload.model, id);
+    assert.equal(response.model, model);
+    assert.equal(response.content[0].text, fixture.text);
+    assert.equal(response.usage.cache_read_input_tokens, 64);
+    assert.ok(events.includes("text_delta"));
+    assert.equal(events.at(-1), "done");
+  }
 });
 
 test("Peer Consult review runs on GLM through Pi with tools, tool results and a working effort", async () => {

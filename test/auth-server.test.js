@@ -799,6 +799,30 @@ test("MiniMax keys use the provider-key route; MINIMAX_CN_API_KEY locks only the
   assert.equal(store.readAuth().minimax.key, "sk-fixture-mm-3333");
 });
 
+test("OpenRouter keys can be saved and cleared unless an environment key takes precedence", async (t) => {
+  const env = {};
+  const changes = [];
+  const { api, page, store } = await fixture(t, { env, onCredentialsChanged: (provider) => changes.push(provider) });
+  assert.ok(page.text.includes('id="openrouter-api-key" type="password"'));
+  const post = (body) => api("/api/auth/provider-key/configure", { method: "POST", body: JSON.stringify({ provider: "openrouter", ...body }) });
+  const state = async () => JSON.parse((await api("/api/auth/status")).text).openrouter;
+  const key = "sk-or-fixture-1234";
+  assert.equal((await post({ apiKey: key })).status, 200);
+  assert.deepEqual(store.readAuth().openrouter, { type: "api_key", key });
+  assert.deepEqual(await state(), { configured: true, environmentOverride: false, suffix: "1234" });
+
+  env.OPENROUTER_API_KEY = "sk-or-environment";
+  assert.equal((await post({ remove: true })).status, 409);
+  assert.deepEqual(await state(), { configured: true, environmentOverride: true, suffix: "1234" });
+  assert.equal(store.readAuth().openrouter.key, key);
+  delete env.OPENROUTER_API_KEY;
+
+  assert.equal((await post({ remove: true })).status, 200);
+  assert.deepEqual(await state(), { configured: false, environmentOverride: false, suffix: "" });
+  assert.equal(store.readAuth().openrouter, undefined);
+  assert.deepEqual(changes, ["openrouter", "openrouter"]);
+});
+
 test("Peer Consult toggle, model and consultation APIs require the page guards and accept only their bodies", async (t) => {
   const id = "c".repeat(64);
   const calls = [];

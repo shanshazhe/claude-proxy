@@ -133,6 +133,31 @@ test("Z.ai cards save and remove each endpoint's key independently", async () =>
   assert.equal(page.element("kimi-coding-status").textContent, "Kimi For Coding is configured (saved key ••••page).");
 });
 
+test("the OpenRouter card saves and clears a key and reports an environment override", async () => {
+  let openrouter = { configured: true, environmentOverride: true, suffix: "" };
+  const posts = [];
+  const page = pageHarness(null, { status: () => ({ openrouter }), configure: (url, options) => {
+    assert.ok(url.endsWith("/provider-key/configure"));
+    const body = JSON.parse(options.body);
+    posts.push(body);
+    openrouter = { configured: !body.remove, environmentOverride: false, suffix: body.apiKey?.slice(-4) ?? "" };
+    return response({ success: true, changed: true });
+  } });
+  await page.refresh();
+  assert.match(page.element("openrouter-status").textContent, /OPENROUTER_API_KEY is set/);
+  assert.equal(page.element("openrouter-api-key").disabled, true);
+
+  openrouter = { configured: false, environmentOverride: false, suffix: "" };
+  await page.refresh();
+  page.element("openrouter-api-key").value = " sk-or-fixture-page ";
+  await page.element("openrouter-save").listeners.click();
+  assert.equal(page.element("openrouter-api-key").value, "");
+  assert.equal(page.element("openrouter-status").textContent, "OpenRouter is configured (saved key ••••page).");
+  await page.element("openrouter-remove").listeners.click();
+  assert.equal(page.element("openrouter-status").textContent, "No OpenRouter key is saved.");
+  assert.deepEqual(posts, [{ provider: "openrouter", apiKey: "sk-or-fixture-page" }, { provider: "openrouter", remove: true }]);
+});
+
 test("NVIDIA card keeps one key: saving replaces it and remove clears it", async () => {
   let saved = { configured: false, environmentOverride: false, suffix: "" };
   let environmentOverride = false;

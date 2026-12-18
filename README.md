@@ -208,6 +208,14 @@ Models come from Pi's bundled catalog: `MiniMax-M2.7`, `MiniMax-M2.7-highspeed`,
 
 **Thinking.** When the client enables or adapts thinking, `MiniMax-M3.1-Flash` gets adaptive thinking with an `output_config.effort`; the other models get budget thinking that keeps the client's `budget_tokens` (default 8192), kept at least 1024 below `max_tokens`. Otherwise thinking is disabled. Earlier reasoning is not replayed with its signature.
 
+### OpenRouter API key
+
+<!-- OpenRouter integration: non-minimal change (consent obtained in the user's implementation request). -->
+
+Save an OpenRouter API key from the **OpenRouter** card on the local `/login` page, or set `OPENROUTER_API_KEY` in the proxy process environment. The environment value takes precedence and is never persisted. Browser sign-in (OAuth) is not supported for OpenRouter.
+
+Once a key is configured, `/v1/models` lists OpenRouter chat models from Pi's bundled catalog. For example, select `anthropic/openrouter/anthropic/claude-haiku-5.5` in Claude Code to use OpenRouter instead of Copilot. The gateway uses the upstream protocol defined by Pi (Chat Completions or Anthropic Messages). The catalog is not filtered by account: a listed model may be unavailable to your key.
+
 ### Credential storage and import
 
 The default store is:
@@ -617,6 +625,7 @@ Pass these variables to the **proxy process**, not just to another terminal runn
 | `KIMI_API_KEY` | Overrides the saved Kimi For Coding key; the environment value is never persisted |
 | `MOONSHOT_API_KEY` / `MOONSHOT_CN_API_KEY` | Override the saved Moonshot AI global / Moonshot AI CN key (the CN name is gateway-specific); never persisted |
 | `MINIMAX_API_KEY` / `MINIMAX_CN_API_KEY` | Override the saved MiniMax global / MiniMax CN key; never persisted |
+| `OPENROUTER_API_KEY` | Overrides the saved OpenRouter key; never persisted |
 | `OPENAI_BASE_URL` | Base URL for `/models` and `/responses` in API-key mode; defaults to `https://api.openai.com/v1` and does not replace official Codex / ChatGPT OAuth endpoints |
 | `PI_AUTH_FILE` | Explicit read-only import source at startup; an existing destination is never overwritten |
 | `CLAUDE_CONFIG_DIR` | Actual CLI settings root; private backups, Statusline generations, and service state/logs live under its `claude-proxy/` directory; defaults to `~/.claude` |
