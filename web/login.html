@@ -446,7 +446,7 @@
       <nav class="card session-list" aria-label="Consultation sessions"><ul id="consult-list"></ul></nav>
       <section class="card session-view" aria-label="Selected consultation">
         <p id="consult-meta" class="hint">Select a session to load its discussion.</p>
-        <div id="consult-turns"></div>
+        <div id="consult-turns"><div id="consult-history"></div><div id="consult-live"></div></div>
       </section>
     </div>
     </div>
@@ -468,7 +468,8 @@
       window.history.replaceState(null, "", "#" + selected);
       if (selected === "cache") refreshCacheStats();
       if (selected === "sessions") refreshSnapshots();
-      if (selected === "consults") { refreshConsults(); scheduleConsultRefresh(); }
+      if (selected === "consults") refreshConsults();
+      scheduleConsultRefresh();
     }
     for (const [i, { name, tab }] of tabs.entries()) {
       tab.addEventListener("click", () => selectTab(name));
@@ -1519,44 +1520,210 @@
 
     let selectedConsult = null;
     let consultsLive = false;
-    let consultTimer = null;
-    let consultThinkingOpen = true;
-    function renderConsults(data) {
+    let renderedConsultTurns = null;
+    let liveConsultCard = null;
+    let consultRefreshBusy = false;
+    let consultListRequest = 0;
+    let consultRecordRequest = 0;
+    function consultSelectionIntersects(region) {
+      const selection = document.getSelection();
+      if (!selection || selection.isCollapsed) return false;
+      for (let index = 0; index < selection.rangeCount; index++) {
+        if (selection.getRangeAt(index).intersectsNode(region)) return true;
+      }
+      return false;
+    }
+    function consultReaderIsInteracting(region) {
+      return (document.activeElement !== region && region.contains(document.activeElement)) || consultSelectionIntersects(region);
+    }
+    function setConsultText(element, text, force) {
+      const previous = element.textContent;
+      if (previous === text) return;
+      if (previous && text.startsWith(previous) && element.firstChild?.nodeType === 3) {
+        // Appending to the existing Text node does not invalidate a range in its old text.
+        element.firstChild.appendData(text.slice(previous.length));
+      } else if (force || !consultSelectionIntersects(element)) {
+        element.textContent = text;
+      }
+    }
+    function renderConsults(data, force = false) {
       const sessions = Array.isArray(data.sessions) ? data.sessions : [];
       consultsLive = sessions.some((entry) => entry.live === true);
-      document.getElementById("consult-list").replaceChildren(...sessions.map((entry) => {
-        const item = document.createElement("li");
-        const button = document.createElement("button");
-        button.type = "button";
-        button.setAttribute("aria-current", String(entry.id === selectedConsult));
-        const strong = document.createElement("strong");
-        strong.textContent = String(entry.lastTopic || entry.id.slice(0, 12));
-        const meta = document.createElement("span");
-        meta.textContent = [entry.live ? "● Live" : "", `${entry.topics || 0} topic${entry.topics === 1 ? "" : "s"}`, `${entry.rounds || 0} round${entry.rounds === 1 ? "" : "s"}`,
-          Number.isFinite(entry.updatedAt) ? new Date(entry.updatedAt).toLocaleString() : ""].filter(Boolean).join(" · ");
-        button.append(strong, meta);
-        button.addEventListener("click", () => loadConsult(entry));
-        item.appendChild(button);
-        return item;
-      }));
-      setMessage(document.getElementById("consults-status"), `${sessions.length} session${sessions.length === 1 ? "" : "s"} with discussions.`);
+      const list = document.getElementById("consult-list");
+      if (force || !consultSelectionIntersects(list)) {
+        const previous = new Map([...list.children].map((row) => [row.dataset.consultId, row]));
+        const focused = [...previous.values()].find((row) => row.contains(document.activeElement));
+        const rows = sessions.map((entry) => {
+          let row = previous.get(entry.id);
+          previous.delete(entry.id);
+          if (!row) {
+            row = document.createElement("li");
+            row.dataset.consultId = entry.id;
+            const button = document.createElement("button");
+            button.type = "button";
+            button.dataset.consultId = entry.id;
+            button.append(document.createElement("strong"), document.createElement("span"));
+            button.addEventListener("click", () => {
+              if (button.getAttribute("aria-disabled") !== "true") return loadConsult(entry);
+            });
+            row.appendChild(button);
+          }
+          const button = row.firstElementChild;
+          if (button.getAttribute("aria-disabled") === "true") button.removeAttribute("aria-disabled");
+          const [title, meta] = button.children;
+          setConsultText(title, String(entry.lastTopic || entry.id.slice(0, 12)), force);
+          setConsultText(meta, [entry.live ? "● Live" : "", `${entry.topics || 0} topic${entry.topics === 1 ? "" : "s"}`, `${entry.rounds || 0} round${entry.rounds === 1 ? "" : "s"}`,
+            Number.isFinite(entry.updatedAt) ? new Date(entry.updatedAt).toLocaleString() : ""].filter(Boolean).join(" · "), force);
+          return row;
+        });
+        for (const row of previous.values()) {
+          if (!force && row === focused) {
+            row.firstElementChild.setAttribute("aria-disabled", "true");
+            rows.push(row);
+          } else row.remove();
+        }
+        // Move siblings around the focused row, not the row carrying browser focus.
+        let next = null;
+        for (let index = rows.length - 1; index >= 0; index--) {
+          const row = rows[index];
+          if (row !== focused && (row.parentNode !== list || row.nextSibling !== next)) list.insertBefore(row, next);
+          next = row;
+        }
+      }
+      for (const button of list.querySelectorAll("button")) {
+        const current = String(button.dataset.consultId === selectedConsult);
+        if (button.getAttribute("aria-current") !== current) button.setAttribute("aria-current", current);
+      }
+      const status = document.getElementById("consults-status");
+      const message = `${sessions.length} session${sessions.length === 1 ? "" : "s"} with discussions.`;
+      if (status.textContent !== message || status.dataset.kind) setMessage(status, message);
     }
-    async function refreshConsults() {
-      try { renderConsults(await apiRequest("/api/auth/consultations")); }
-      catch (error) { setMessage(document.getElementById("consults-status"), error.message || "Consultations are unavailable.", "error"); }
+    async function refreshConsults(force = false) {
+      const request = ++consultListRequest;
+      try {
+        const data = await apiRequest("/api/auth/consultations");
+        if (request !== consultListRequest) return false;
+        renderConsults(data, force);
+        return true;
+      } catch (error) {
+        if (request === consultListRequest) setMessage(document.getElementById("consults-status"), error.message || "Consultations are unavailable.", "error");
+        return false;
+      }
     }
+    let consultTimer = null;
+    let consultThinkingOpen = true;
     // Poll every second while a round runs, every 5 seconds otherwise; stop when the tab is hidden.
     function scheduleConsultRefresh() {
       window.clearTimeout(consultTimer);
       consultTimer = null;
-      if (document.getElementById("panel-consults").hidden) return;
+      if (consultRefreshBusy || document.getElementById("panel-consults").hidden) return;
       consultTimer = window.setTimeout(async () => {
         consultTimer = null;
         if (document.hidden) { scheduleConsultRefresh(); return; }
         await refreshConsults();
-        if (selectedConsult) await loadConsult({ id: selectedConsult }, true);
+        if (consultRefreshBusy || document.getElementById("panel-consults").hidden) return;
+        if (selectedConsult) await loadConsult({ id: selectedConsult }, "poll");
         else scheduleConsultRefresh();
       }, consultsLive ? 1000 : 5000);
+    }
+    function renderLiveTurn(meeting) {
+      const block = document.createElement("article");
+      block.className = "consult-turn consult-live";
+      const heading = document.createElement("h3");
+      const question = document.createElement("pre");
+      block.append(heading, question);
+      let summary, thinking, other;
+      // Meetings show only the two replies as they stream; thinking is shown for a single peer.
+      if (!meeting) {
+        const details = document.createElement("details");
+        details.open = consultThinkingOpen;
+        details.addEventListener("toggle", () => { consultThinkingOpen = details.open; });
+        summary = document.createElement("summary");
+        thinking = document.createElement("pre");
+        details.append(summary, thinking);
+        block.append(details);
+      }
+      const answer = document.createElement("pre");
+      block.append(answer);
+      if (meeting) {
+        other = document.createElement("pre");
+        block.append(other);
+      }
+      return { block, heading, question, summary, thinking, answer, other };
+    }
+    function updateLiveConsult(region, current, key, meeting, force) {
+      if (key !== (liveConsultCard?.key ?? null)) {
+        liveConsultCard = current ? { ...renderLiveTurn(meeting), key } : null;
+        region.replaceChildren(...(liveConsultCard ? [liveConsultCard.block] : []));
+      }
+      if (!current) return;
+      const { heading, question, summary, thinking, answer, other } = liveConsultCard;
+      const seconds = Number.isFinite(current.startedAt) ? Math.max(0, Math.round((Date.now() - current.startedAt) / 1000)) : 0;
+      setConsultText(heading, `${current.topic} · round ${current.round}/10 · ${meeting ? `${current.model} + ${current.second.model}` : current.model} · ${seconds}s`, force);
+      setConsultText(question, `Claude:\n${current.message}`, force);
+      if (summary) {
+        setConsultText(summary, `Peer thinking (${(current.thinking || "").length} chars; display only, never sent to Claude)`, force);
+        setConsultText(thinking, current.thinking || "(no thinking streamed yet)", force);
+      }
+      setConsultText(answer, meeting ? `Peer A (${current.model}):\n${current.reply || "…"}` : `Peer:\n${current.reply || "…"}`, force);
+      if (other) setConsultText(other, `Peer B (${current.second.model}):\n${current.second.reply || "…"}`, force);
+    }
+    function resetConsultView() {
+      renderedConsultTurns = null;
+      liveConsultCard = null;
+      document.getElementById("consult-history").replaceChildren();
+      document.getElementById("consult-live").replaceChildren();
+    }
+    async function loadConsult(entry, mode = "select") {
+      const request = ++consultRecordRequest;
+      const force = mode !== "poll";
+      selectedConsult = entry.id;
+      const meta = document.getElementById("consult-meta");
+      const view = document.getElementById("consult-turns");
+      if (mode === "select") {
+        refreshConsults();
+        setMessage(meta, "Loading discussion…");
+        resetConsultView();
+      }
+      try {
+        const record = await apiRequest(`/api/auth/consultations/${encodeURIComponent(entry.id)}`, { timeoutMs: 60000 });
+        if (request !== consultRecordRequest || selectedConsult !== entry.id ||
+            (!force && (consultRefreshBusy || document.getElementById("panel-consults").hidden))) return false;
+        const turns = Array.isArray(record.turns) ? record.turns : [];
+        const snapshot = JSON.stringify(turns);
+        const history = document.getElementById("consult-history");
+        const live = document.getElementById("consult-live");
+        const current = record.live;
+        const meeting = Boolean(current?.second && typeof current.second === "object");
+        const liveKey = current ? JSON.stringify([current.topic, current.round, current.startedAt, meeting]) : null;
+        const historyChanged = snapshot !== renderedConsultTurns;
+        const liveChanged = liveKey !== (liveConsultCard?.key ?? null);
+        const protectHistory = historyChanged && !force && consultReaderIsInteracting(history);
+        const protectLive = liveChanged && !force && consultReaderIsInteracting(live);
+        // When a live round moves into history, defer both changes or neither.
+        if (historyChanged && liveChanged && (protectHistory || protectLive)) return true;
+        // Follow new output only when the reader is already at the bottom.
+        const previousHeight = view.scrollHeight;
+        const pinned = previousHeight - view.scrollTop - view.clientHeight < 40;
+        if (historyChanged && !protectHistory) {
+          const scrolls = [...history.querySelectorAll("pre")].map((element) => element.scrollTop);
+          history.replaceChildren(...turns.map(renderTurn));
+          [...history.querySelectorAll("pre")].forEach((element, index) => { if (scrolls[index] !== undefined) element.scrollTop = scrolls[index]; });
+          renderedConsultTurns = snapshot;
+        }
+        if (!protectLive) updateLiveConsult(live, current, liveKey, meeting, force);
+        if (pinned && view.scrollHeight !== previousHeight && !consultSelectionIntersects(view)) view.scrollTop = view.scrollHeight;
+        const message = `${turns.length} round${turns.length === 1 ? "" : "s"}${record.live ? " · a round is in progress (updates every second)" : ""}.`;
+        if (meta.textContent !== message || meta.dataset.kind) setMessage(meta, message);
+        return true;
+      } catch (error) {
+        if (request === consultRecordRequest && selectedConsult === entry.id && force) {
+          setMessage(meta, error.message || "Unable to load this discussion.", "error");
+        }
+        return false;
+      } finally {
+        if (request === consultRecordRequest && selectedConsult === entry.id) scheduleConsultRefresh();
+      }
     }
     function renderTurn(turn) {
       const block = document.createElement("article");
@@ -1577,64 +1744,6 @@
       }
       return block;
     }
-    function renderLiveTurn(current) {
-      const block = document.createElement("article");
-      block.className = "consult-turn consult-live";
-      const meeting = Boolean(current.second && typeof current.second === "object");
-      const heading = document.createElement("h3");
-      const seconds = Number.isFinite(current.startedAt) ? Math.round((Date.now() - current.startedAt) / 1000) : 0;
-      heading.textContent = `${current.topic} · round ${current.round}/10 · ${meeting ? `${current.model} + ${current.second.model}` : current.model} · ${seconds}s`;
-      const question = document.createElement("pre");
-      question.textContent = `Claude:\n${current.message}`;
-      block.append(heading, question);
-      // Meetings show only the two replies as they stream; thinking is shown for a single peer.
-      if (!meeting) {
-        const details = document.createElement("details");
-        details.open = consultThinkingOpen;
-        details.addEventListener("toggle", () => { consultThinkingOpen = details.open; });
-        const summary = document.createElement("summary");
-        summary.textContent = `Peer thinking (${(current.thinking || "").length} chars; display only, never sent to Claude)`;
-        const thinking = document.createElement("pre");
-        thinking.textContent = current.thinking || "(no thinking streamed yet)";
-        details.append(summary, thinking);
-        block.append(details);
-      }
-      const answer = document.createElement("pre");
-      answer.textContent = meeting ? `Peer A (${current.model}):\n${current.reply || "…"}` : `Peer:\n${current.reply || "…"}`;
-      block.append(answer);
-      if (meeting) {
-        const other = document.createElement("pre");
-        other.textContent = `Peer B (${current.second.model}):\n${current.second.reply || "…"}`;
-        block.append(other);
-      }
-      return block;
-    }
-    async function loadConsult(entry, polling = false) {
-      selectedConsult = entry.id;
-      const meta = document.getElementById("consult-meta");
-      const view = document.getElementById("consult-turns");
-      if (!polling) {
-        refreshConsults();
-        setMessage(meta, "Loading discussion…");
-        view.replaceChildren();
-      }
-      try {
-        const record = await apiRequest(`/api/auth/consultations/${encodeURIComponent(entry.id)}`, { timeoutMs: 60000 });
-        if (selectedConsult !== entry.id) return;
-        const turns = Array.isArray(record.turns) ? record.turns : [];
-        // Follow new output only when the reader is already at the bottom.
-        const pinned = view.scrollHeight - view.scrollTop - view.clientHeight < 40;
-        const scrolls = [...view.querySelectorAll("pre")].map((element) => element.scrollTop);
-        view.replaceChildren(...turns.map(renderTurn));
-        if (record.live) view.appendChild(renderLiveTurn(record.live));
-        [...view.querySelectorAll("pre")].forEach((element, index) => { if (scrolls[index] !== undefined) element.scrollTop = scrolls[index]; });
-        if (pinned) view.scrollTop = view.scrollHeight;
-        setMessage(meta, `${turns.length} round${turns.length === 1 ? "" : "s"}${record.live ? " · a round is in progress (updates every second)" : ""}.`);
-      } catch (error) {
-        if (selectedConsult === entry.id && !polling) setMessage(meta, error.message || "Unable to load this discussion.", "error");
-      }
-      scheduleConsultRefresh();
-    }
     async function clearConsults() {
       const button = document.getElementById("consults-clear");
       if (button.disabled || !window.confirm("Delete all saved peer consultations? This cannot be undone.")) return;
@@ -1642,26 +1751,36 @@
       try {
         const result = await apiRequest("/api/auth/consultations/clear", { method: "POST", body: "{}" });
         selectedConsult = null;
-        document.getElementById("consult-turns").replaceChildren();
+        resetConsultView();
         setMessage(document.getElementById("consult-meta"), "Select a session to load its discussion.");
-        await refreshConsults();
+        await refreshConsults(true);
         setMessage(document.getElementById("consults-status"), `Deleted ${result.removed || 0} session${result.removed === 1 ? "" : "s"}.`, "success");
       } catch (error) {
         setMessage(document.getElementById("consults-status"), error.message || "Unable to delete consultations.", "error");
       } finally {
         button.disabled = false;
+        scheduleConsultRefresh();
       }
     }
     // The button also reloads the open discussion and says when it refreshed, so a click is visible even when nothing changed.
     document.getElementById("consults-refresh").addEventListener("click", async () => {
       const button = document.getElementById("consults-refresh");
       const status = document.getElementById("consults-status");
-      button.disabled = true;
+      if (consultRefreshBusy) return;
+      consultRefreshBusy = true;
+      button.setAttribute("aria-busy", "true");
+      scheduleConsultRefresh();
       setMessage(status, "Refreshing…");
-      await refreshConsults();
-      if (selectedConsult) await loadConsult({ id: selectedConsult }, true);
-      button.disabled = false;
-      if (status.dataset.kind !== "error") status.textContent += ` Refreshed at ${new Date().toLocaleTimeString()}.`;
+      try {
+        const listOK = await refreshConsults(true);
+        const discussionOK = !selectedConsult || await loadConsult({ id: selectedConsult }, "refresh");
+        if (listOK && discussionOK) status.textContent += ` Refreshed at ${new Date().toLocaleTimeString()}.`;
+        else if (listOK) setMessage(status, "Unable to refresh the discussion.", "error");
+      } finally {
+        consultRefreshBusy = false;
+        button.removeAttribute("aria-busy");
+        scheduleConsultRefresh();
+      }
     });
     document.getElementById("consults-clear").addEventListener("click", clearConsults);
 

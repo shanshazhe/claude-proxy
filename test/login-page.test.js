@@ -7,19 +7,41 @@ const vm = require("vm");
 // 使用最小 DOM 与假 fetch 验证页面事件，不读取真实凭据或调用上游。
 function pageHarness(_unused, { status, configure, requestImpl, fastWait = false } = {}) {
   const elements = new Map();
-  const newElement = () => ({
-    value: "", textContent: "", dataset: {}, hidden: true, disabled: false, attributes: {}, listeners: {}, classList: { add() {}, remove() {} },
+  const node = (tag) => ({ tag, value: "", dataset: {}, attributes: {}, listeners: {}, children: [], parentNode: null,
+    get firstElementChild() { return this.children[0]; },
+    get nextSibling() { return this.parentNode?.children[this.parentNode.children.indexOf(this) + 1] ?? null; },
+    get firstChild() { return this.textNode || this.firstElementChild; },
+    get textContent() { return this.textNode?.data || ""; },
+    set textContent(value) { this.textNode = value ? { nodeType: 3, data: value, appendData(text) { this.data += text; } } : null; },
+    classList: { add() {}, remove() {} },
     setAttribute(name, value) { this.attributes[name] = value; },
+    getAttribute(name) { return this.attributes[name] ?? null; },
+    removeAttribute(name) { delete this.attributes[name]; },
     addEventListener(name, handler) { this.listeners[name] = handler; },
-    replaceChildren(...children) { this.children = children; }
+    remove() {
+      if (!this.parentNode) return;
+      if (this.contains(document.activeElement)) document.activeElement = null;
+      this.parentNode.children.splice(this.parentNode.children.indexOf(this), 1);
+      this.parentNode = null;
+    },
+    replaceChildren(...children) { for (const child of [...this.children]) child.remove(); this.append(...children); },
+    insertBefore(child, before) {
+      child.remove();
+      this.children.splice(before ? this.children.indexOf(before) : this.children.length, 0, child);
+      child.parentNode = this;
+    },
+    appendChild(child) { this.insertBefore(child, null); },
+    append(...children) { children.forEach((child) => this.appendChild(child)); },
+    contains(target) { return this === target || this.children.some((child) => child.contains(target)); },
+    querySelectorAll(tag) { return this.children.flatMap((child) => [...(child.tag === tag ? [child] : []), ...child.querySelectorAll(tag)]); }
   });
   const element = (id) => {
-    if (!elements.has(id)) elements.set(id, Object.assign(newElement(), {
+    if (!elements.has(id)) elements.set(id, Object.assign(node(), { hidden: true,
       disabled: ["cli-configure", "hud-install", "macos-service-configure", "project-memory-enabled", "coding-discipline-install"].includes(id)
     }));
     return elements.get(id);
   };
-  const document = { hidden: false, listeners: {}, getElementById: element, createElement: newElement,
+  const document = { hidden: false, listeners: {}, getElementById: element, createElement: node, getSelection: () => null,
     querySelector: () => ({ content: "test-page-nonce" }),
     addEventListener(name, handler) { this.listeners[name] = handler; }
   };
@@ -324,6 +346,151 @@ test("macOS service UI polls verified identity and recovers nonce without execut
 const serviceStatus = (values = {}) => ({ supported: true, ready: true, registered: false, running: false, state: "missing",
   instance: { pid: 101, installationId: "a".repeat(64) }, ...values });
 const response = (body, status = 200) => ({ ok: status >= 200 && status < 300, status, json: async () => body });
+
+async function openConsults(requestImpl) {
+  const page = pageHarness(async () => [], { requestImpl });
+  await new Promise((resolve) => setImmediate(resolve));
+  page.element("consult-turns").append(page.element("consult-history"), page.element("consult-live"));
+  const timers = new Map();
+  let nextTimer = 0;
+  page.window.setTimeout = (callback, delay) => { timers.set(++nextTimer, { callback, delay }); return nextTimer; };
+  page.window.clearTimeout = (id) => { timers.delete(id); };
+  const tick = (delay) => {
+    const id = page.run("consultTimer");
+    assert.equal(timers.get(id)?.delay, delay, "Consults polling is scheduled");
+    const { callback } = timers.get(id);
+    page.window.clearTimeout(id);
+    return callback();
+  };
+  page.run('selectTab("consults")');
+  assert.ok(timers.has(page.run("consultTimer")), "entering Consults starts polling");
+  await page.run('loadConsult({ id: "session-1" })');
+  return { page, tick };
+}
+
+test("Consults polling updates a focused list and live summary without losing focus or reply selection", async () => {
+  let live = "First reply";
+  let detailFailed = false;
+  const startedAt = 1000;
+  const session = { id: "session-1", lastTopic: "Example", rounds: 1, live: true };
+  const older = { id: "session-2", lastTopic: "Older" };
+  let sessions = [session, older];
+  const { page, tick: poll } = await openConsults(async (url) => {
+    if (url.endsWith("/consultations")) return response({ sessions });
+    if (url.endsWith("/consultations/session-1")) return detailFailed ? response({ error: "Discussion unavailable" }, 503)
+      : response({ turns: [], live: { topic: "Example", round: 1, startedAt, reply: live } });
+    return response({});
+  });
+  const tick = () => poll(1000);
+  page.run("Date.now = () => 2000;");
+  await tick();
+  const list = page.element("consult-list");
+  const view = page.element("consult-turns");
+  const button = list.querySelectorAll("button")[0];
+  const reply = view.querySelectorAll("pre").at(-1);
+  assert.equal(button.attributes["aria-current"], "true");
+  const heading = view.querySelectorAll("h3")[0];
+  assert.match(heading.textContent, /· 1s$/);
+  page.run("Date.now = () => 3000;");
+  await tick();
+  assert.equal(view.querySelectorAll("pre").at(-1), reply, "unchanged replies are not recreated");
+  assert.match(heading.textContent, /· 2s$/, "elapsed time advances without new data");
+  page.document.activeElement = button;
+  session.lastTopic = "New title";
+  sessions = [older, { id: "session-3", lastTopic: "New session" }, session];
+  await tick();
+  assert.deepEqual(list.querySelectorAll("strong").map((node) => node.textContent), ["Older", "New session", "New title"]);
+  assert.equal(list.querySelectorAll("button")[2], button);
+  assert.equal(page.document.activeElement, button, "reordering never moves the focused row itself");
+
+  const summary = view.querySelectorAll("summary")[0];
+  page.document.activeElement = summary;
+  page.document.getSelection = () => ({ isCollapsed: false, rangeCount: 1,
+    getRangeAt: () => ({ intersectsNode: (node) => node.contains(reply) }) });
+  const selectedText = reply.firstChild;
+  live = "First reply continued";
+  await tick();
+  assert.equal(view.querySelectorAll("summary")[0], summary);
+  assert.equal(page.document.activeElement, summary);
+  assert.equal(reply.firstChild, selectedText, "streaming appends keep the selected Text node");
+  assert.match(reply.textContent, /First reply continued/);
+
+  live = "Rewritten reply";
+  await tick();
+  assert.match(reply.textContent, /First reply continued/, "automatic replacement waits for the selection");
+  const refresh = page.element("consults-refresh");
+  await refresh.listeners.click();
+  assert.match(reply.textContent, /Rewritten reply/, "explicit refresh overrides the selection guard");
+  const status = page.element("consults-status");
+  assert.match(status.textContent, /Refreshed at/);
+  assert.equal(refresh.getAttribute("aria-busy"), null);
+  detailFailed = true;
+  await refresh.listeners.click();
+  assert.equal(status.dataset.kind, "error");
+  assert.doesNotMatch(status.textContent, /Refreshed at/);
+  assert.match(page.element("consult-meta").textContent, /HTTP 503/);
+  page.run('selectTab("settings")');
+  assert.equal(page.run("consultTimer"), null);
+});
+
+for (const selectedRegion of ["consult-history", "consult-live"]) {
+  test(`Consults moves a finished round to history atomically with a selection in ${selectedRegion}`, async () => {
+    const first = { topic: "Example", round: 1, reply: "Earlier reply" };
+    const second = { topic: "Example", round: 2, reply: "Current reply", startedAt: 1000 };
+    let finished = false;
+    const { page, tick } = await openConsults(async (url) => {
+      if (url.endsWith("/consultations")) return response({ sessions: [{ id: "session-1", live: !finished }] });
+      if (url.endsWith("/consultations/session-1")) return response(finished ? { turns: [first, second] } : { turns: [first], live: second });
+      return response({});
+    });
+    const history = page.element("consult-history");
+    const live = page.element("consult-live");
+    const oldCard = live.firstElementChild;
+    const selected = page.element(selectedRegion).querySelectorAll("pre").at(-1);
+    page.document.getSelection = () => ({ isCollapsed: false, rangeCount: 1,
+      getRangeAt: () => ({ intersectsNode: (node) => node.contains(selected) }) });
+    finished = true;
+    await tick(1000);
+    assert.equal(history.children.length, 1, "history waits for the same transition as the live card");
+    assert.equal(live.firstElementChild, oldCard, "the visible reply stays present exactly once");
+    page.document.getSelection = () => null;
+    await tick(5000);
+    assert.equal(history.children.length, 2);
+    assert.match(history.querySelectorAll("pre").at(-1).textContent, /Current reply/);
+    assert.equal(live.children.length, 0);
+  });
+}
+
+test("Consults keeps polling after clearing while a detail request is in flight", async () => {
+  let sessions = [{ id: "session-1", live: true }];
+  let paused;
+  let finishPoll;
+  const pollStarted = new Promise((resolve) => { paused = resolve; });
+  const pendingDetail = new Promise((resolve) => { finishPoll = resolve; });
+  let details = 0;
+  const { page, tick } = await openConsults(async (url) => {
+    if (url.endsWith("/consultations/clear")) { sessions = []; return response({ removed: 1 }); }
+    if (url.endsWith("/consultations")) return response({ sessions });
+    if (url.endsWith("/consultations/session-1")) {
+      if (++details === 2) { paused(); return pendingDetail; }
+      return response({ turns: [{ topic: "Example", round: 1, reply: "Saved reply" }] });
+    }
+    return response({});
+  });
+  page.window.confirm = () => true;
+  const polling = tick(1000);
+  await pollStarted;
+  try {
+    await page.element("consults-clear").listeners.click();
+  } finally {
+    finishPoll(response({ turns: [{ topic: "Example", round: 1, reply: "Stale reply" }] }));
+    await polling;
+  }
+  assert.equal(page.element("consult-history").children.length, 0);
+  sessions = [{ id: "session-2", lastTopic: "New session" }];
+  await tick(5000);
+  assert.equal(page.element("consult-list").querySelectorAll("strong")[0].textContent, "New session");
+});
 
 test("service card follows backend platform only, and status failure immediately disables registration", async () => {
   let supported = true;
