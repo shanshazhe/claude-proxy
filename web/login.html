@@ -345,14 +345,22 @@
       <select id="consult-peer-second-model" disabled></select>
       <p class="hint">Optional. When set, every consultation goes to both peers in parallel and Claude gets both replies; in the next round each peer also sees the other's previous reply, so the three of them can discuss. Pick a model from a different provider for more independent opinions. This roughly doubles peer token usage, and the second peer also receives the session's earlier discussion (including earlier review replies). Turning it on or off rebuilds each peer's prompt cache once. Off keeps today's single-peer behavior.</p>
       <p id="consult-peer-second-model-status" class="status" role="status" aria-live="polite"></p>
-      <label for="consult-peer-prompt">Peer system prompt</label>
+      <label for="consult-peer-prompt">Peer A system prompt</label>
       <textarea id="consult-peer-prompt" rows="12" spellcheck="false" disabled></textarea>
-      <p class="hint">Sent to the peer model as its system prompt on every round. Changes apply to the next consultation; the peer's prompt cache is rebuilt once after a change. Reset restores the built-in reviewer prompt.</p>
+      <p class="hint">Changes apply on the next round and rebuild only that peer's prompt cache. Reset restores the built-in reviewer prompt for that peer.</p>
       <div class="row">
-        <button id="consult-peer-prompt-save" type="button" disabled>Save prompt</button>
-        <button id="consult-peer-prompt-reset" class="secondary" type="button" disabled>Reset to default</button>
+        <button id="consult-peer-prompt-save" type="button" disabled>Save Peer A prompt</button>
+        <button id="consult-peer-prompt-reset" class="secondary" type="button" disabled>Reset Peer A to default</button>
       </div>
       <p id="consult-peer-prompt-status" class="status" role="status" aria-live="polite"></p>
+      <label for="consult-peer-second-prompt">Peer B system prompt</label>
+      <textarea id="consult-peer-second-prompt" rows="12" spellcheck="false" disabled></textarea>
+      <p class="hint">Used only in meeting mode. You can edit it even when the second peer is off.</p>
+      <div class="row">
+        <button id="consult-peer-second-prompt-save" type="button" disabled>Save Peer B prompt</button>
+        <button id="consult-peer-second-prompt-reset" class="secondary" type="button" disabled>Reset Peer B to default</button>
+      </div>
+      <p id="consult-peer-second-prompt-status" class="status" role="status" aria-live="polite"></p>
       <label for="consult-peer-retention">Delete discussions after</label>
       <select id="consult-peer-retention" disabled></select>
       <p id="consult-peer-retention-status" class="status" role="status" aria-live="polite"></p>
@@ -941,7 +949,8 @@
         document.getElementById("online-summary-model").disabled = true;
         document.getElementById("online-summary-threshold").disabled = true;
         document.getElementById("online-summary-retention").disabled = true;
-        for (const id of ["consult-peer-enabled", "consult-peer-review", "consult-peer-model", "consult-peer-second-model", "consult-peer-retention", "consult-peer-prompt", "consult-peer-prompt-save", "consult-peer-prompt-reset"]) document.getElementById(id).disabled = true;
+        for (const id of ["consult-peer-enabled", "consult-peer-review", "consult-peer-model", "consult-peer-second-model", "consult-peer-retention"]) document.getElementById(id).disabled = true;
+        renderConsultPeerPrompts({});
         if (!consultPeerMessage) setMessage(document.getElementById("consult-peer-status"), "Unable to load Peer Consult status. The setting is disabled.", "error");
         for (const id of ["online-summary-prompt", "online-summary-prompt-save", "online-summary-prompt-reset"]) document.getElementById(id).disabled = true;
         if (!onlineSummaryMessage) setMessage(document.getElementById("online-summary-status"), "Unable to load Online Summary settings.", "error");
@@ -1295,8 +1304,24 @@
     let consultPeerSecondPending;
     let consultPeerSecondMessage = null;
     let consultPeerRetentionMessage = null;
-    let consultPeerPromptEdited = false;
-    let consultPeerPromptMessage = null;
+    const consultPeerPrompts = {
+      A: { id: "consult-peer-prompt", key: "promptSettings", edited: false, message: null },
+      B: { id: "consult-peer-second-prompt", key: "secondPromptSettings", edited: false, message: null }
+    };
+    function renderConsultPeerPrompts(status) {
+      for (const { id, key, edited, message } of Object.values(consultPeerPrompts)) {
+        const settings = status[key] || {};
+        const promptBox = document.getElementById(id);
+        if (!edited && typeof settings.prompt === "string") promptBox.value = settings.prompt;
+        for (const suffix of ["", "-save", "-reset"]) {
+          document.getElementById(id + suffix).disabled = consultPeerBusy || settings.available !== true;
+        }
+        const promptStatus = document.getElementById(`${id}-status`);
+        if (settings.available !== true) setMessage(promptStatus, "Prompt settings are unavailable.", "error");
+        else if (message) setMessage(promptStatus, message.text, message.kind);
+        else setMessage(promptStatus, `Prompt: ${settings.customPrompt ? "custom" : "default"}${edited ? " (unsaved changes)" : ""}.`, "");
+      }
+    }
     let lastConsultPeer = {};
     function renderConsultPeer(status) {
       lastConsultPeer = status;
@@ -1327,16 +1352,7 @@
       else if (!selected) setMessage(modelStatus, "No peer model is selected. Log in to ChatGPT or Copilot for automatic selection, or select a model explicitly.", "error");
       else setMessage(modelStatus, `Peer model: ${selected}${settings.model ? "" : " (detected automatically)"}.`, "success");
       renderConsultPeerSecond(status);
-      const promptSettings = status.promptSettings || {};
-      const promptBox = document.getElementById("consult-peer-prompt");
-      if (!consultPeerPromptEdited) promptBox.value = typeof promptSettings.prompt === "string" ? promptSettings.prompt : "";
-      for (const id of ["consult-peer-prompt", "consult-peer-prompt-save", "consult-peer-prompt-reset"]) {
-        document.getElementById(id).disabled = consultPeerBusy || promptSettings.available !== true;
-      }
-      const promptStatus = document.getElementById("consult-peer-prompt-status");
-      if (consultPeerPromptMessage) setMessage(promptStatus, consultPeerPromptMessage.text, consultPeerPromptMessage.kind);
-      else if (promptSettings.available !== true) setMessage(promptStatus, "Prompt settings are unavailable.", "error");
-      else setMessage(promptStatus, `Prompt: ${promptSettings.customPrompt ? "custom" : "default"}${consultPeerPromptEdited ? " (unsaved changes)" : ""}.`, "");
+      renderConsultPeerPrompts(status);
       const retention = status.retention || {};
       const retentionSelect = document.getElementById("consult-peer-retention");
       const retentionOptions = Array.isArray(retention.retentionOptions) ? retention.retentionOptions.filter((days) => Number.isSafeInteger(days) && days >= 0) : [];
@@ -1432,15 +1448,17 @@
         consultPeerSecondMessage = { text: error.message || "Second peer could not be saved.", kind: "error" };
       });
     }
-    function saveConsultPeerPrompt(prompt) {
-      consultPeerPromptMessage = null;
-      return saveConsultPeer("/api/auth/consult-peer/prompt/configure", { prompt }, (result) => {
+    function saveConsultPeerPrompt(peer, prompt) {
+      if (consultPeerBusy) return;
+      const editor = consultPeerPrompts[peer];
+      editor.message = null;
+      return saveConsultPeer("/api/auth/consult-peer/prompt/configure", { peer, prompt }, (result) => {
         if (result.success !== true || !result.promptSettings) throw new Error("Prompt was not saved.");
-        lastConsultPeer = { ...lastConsultPeer, promptSettings: result.promptSettings };
-        consultPeerPromptEdited = false;
+        lastConsultPeer = { ...lastConsultPeer, [editor.key]: result.promptSettings };
+        editor.edited = false;
       }, (result) => {
-        consultPeerPromptMessage = { text: prompt === null || !result.promptSettings.customPrompt ? "Built-in prompt restored." : "Prompt saved. Applies to the next consultation.", kind: "success" };
-      }, (error) => { consultPeerPromptMessage = { text: error.message || "Prompt could not be saved.", kind: "error" }; });
+        editor.message = { text: !result.promptSettings.customPrompt ? "Built-in prompt restored." : "Prompt saved. Applies to the next consultation.", kind: "success" };
+      }, (error) => { editor.message = { text: error.message || "Prompt could not be saved.", kind: "error" }; });
     }
     function saveConsultPeerRetention(retentionDays) {
       consultPeerRetentionMessage = null;
@@ -1474,12 +1492,14 @@
       if (!lastConsultPeer?.modelSettings?.models?.includes(select.value)) { renderConsultPeer(lastConsultPeer || {}); return; }
       return saveConsultPeerModel(select.value);
     });
-    document.getElementById("consult-peer-prompt").addEventListener("input", () => { consultPeerPromptEdited = true; consultPeerPromptMessage = null; });
-    document.getElementById("consult-peer-prompt-save").addEventListener("click", () =>
-      saveConsultPeerPrompt(document.getElementById("consult-peer-prompt").value));
-    document.getElementById("consult-peer-prompt-reset").addEventListener("click", () => {
-      if (window.confirm("Restore the built-in peer prompt? Your custom prompt will be discarded.")) { consultPeerPromptEdited = false; saveConsultPeerPrompt(null); }
-    });
+    for (const [peer, editor] of Object.entries(consultPeerPrompts)) {
+      const box = document.getElementById(editor.id);
+      box.addEventListener("input", () => { editor.edited = true; editor.message = null; });
+      document.getElementById(`${editor.id}-save`).addEventListener("click", () => saveConsultPeerPrompt(peer, box.value));
+      document.getElementById(`${editor.id}-reset`).addEventListener("click", () => {
+        if (window.confirm(`Restore the built-in Peer ${peer} prompt? Its custom prompt will be discarded.`)) return saveConsultPeerPrompt(peer, null);
+      });
+    }
     document.getElementById("consult-peer-retention").addEventListener("change", () =>
       saveConsultPeerRetention(Number(document.getElementById("consult-peer-retention").value)));
 

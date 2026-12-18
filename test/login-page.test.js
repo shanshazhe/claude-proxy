@@ -635,6 +635,44 @@ test("Online Summary shows save failures and keeps controls disabled when settin
   assert.match(unavailable.element("online-summary-status").textContent, /unavailable/);
 });
 
+test("Peer Consult prompt editors save and reset independently while keeping the other draft", async () => {
+  const builtIn = "Built-in reviewer.";
+  const custom = { A: "Existing A prompt.", B: null };
+  const settings = (peer) => ({ available: true, prompt: custom[peer] ?? builtIn, customPrompt: custom[peer] !== null });
+  const posts = [];
+  const page = pageHarness(null, {
+    status: () => ({ consultPeer: { secondModelSettings: { available: true, model: null, models: [] },
+      promptSettings: settings("A"), secondPromptSettings: settings("B") } }),
+    configure: async (url, options) => {
+      assert.ok(url.endsWith("/consult-peer/prompt/configure"));
+      const change = JSON.parse(options.body);
+      posts.push(change);
+      custom[change.peer] = change.prompt;
+      return { ok: true, json: async () => ({ success: true, promptSettings: settings(change.peer) }) };
+    }
+  });
+  page.window.confirm = (message) => message.includes("Peer B");
+  await page.refresh();
+  const a = page.element("consult-peer-prompt");
+  const b = page.element("consult-peer-second-prompt");
+  assert.equal(a.value, custom.A);
+  assert.equal(b.value, builtIn);
+  assert.equal(b.disabled, false);
+  a.value = "Unsaved A draft";
+  a.listeners.input();
+  b.value = "Custom B prompt";
+  b.listeners.input();
+  await page.element("consult-peer-second-prompt-save").listeners.click();
+  assert.equal(a.value, "Unsaved A draft");
+  assert.match(page.element("consult-peer-prompt-status").textContent, /unsaved changes/);
+  assert.match(page.element("consult-peer-second-prompt-status").textContent, /saved/);
+  await page.element("consult-peer-second-prompt-reset").listeners.click();
+  assert.equal(a.value, "Unsaved A draft");
+  assert.equal(b.value, builtIn);
+  assert.deepEqual(posts, [{ peer: "B", prompt: "Custom B prompt" }, { peer: "B", prompt: null }]);
+  assert.equal(custom.A, "Existing A prompt.");
+});
+
 test("Online Summary prompt keeps unsaved edits across refreshes, saves the text and resets to the default", async () => {
   const builtIn = "Built-in prompt.";
   let settings = { available: true, enabled: true, model: null, defaultModel: "gpt-6-luna", models: ["gpt-6-luna"],

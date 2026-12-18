@@ -299,6 +299,28 @@ test("a second peer turns each round into a parallel meeting with per-peer appen
   assert.equal(saved.turns[0].peerB.model, "peer-b");
 });
 
+test("meeting peers use independent prompts and reload only the changed system text", async () => {
+  const prompts = { A: "A custom reviewer.", B: null };
+  const { calls, peer } = setup({ getSecondModel: () => "peer-b", getPrompt: (letter) => prompts[letter] });
+  const round = (message, options) => peer.consult({ session: SESSION, topic: "t", message }, options);
+  await round("m1");
+  assert.ok(calls[0].system.startsWith(`${prompts.A}\nThis is a meeting`));
+  assert.ok(calls[1].system.startsWith(`${SYSTEM_PROMPT}\nThis is a meeting`));
+  prompts.B = "B custom reviewer.";
+  await round("m2");
+  assert.equal(calls[2].system, calls[0].system);
+  assert.equal(calls[2].cacheKey, calls[0].cacheKey);
+  assert.equal(calls[3].cacheKey, calls[1].cacheKey);
+  assert.ok(calls[3].system.startsWith(`${prompts.B}\nThis is a meeting`));
+  prompts.B = null;
+  await round("m3", { review: { scope: "/repo", available: () => true } });
+  assert.ok(calls[4].system.startsWith(`${prompts.A}\nUse the read-only repository tools`));
+  const noToolsLine = SYSTEM_PROMPT.split("\n")[1];
+  assert.ok(calls[5].system.startsWith(`${SYSTEM_PROMPT.replace(noToolsLine, "")}\nUse the read-only repository tools`));
+  assert.ok(calls[4].system.includes("You are Peer A;"));
+  assert.ok(calls[5].system.includes("You are Peer B;"));
+});
+
 test("in a meeting one failed peer keeps the round, with a fixed placeholder that preserves alternation", async () => {
   const calls = [];
   const warnings = [];

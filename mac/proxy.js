@@ -63,13 +63,15 @@ const projectMemoryMaintainer = createProjectMemoryMaintainer({
   onEvent: (details) => logEvent("project-memory", "Project memory updated", details),
   onWarning: (details) => logWarn("project-memory", "Project memory update failed", details)
 });
+const consultPromptKey = (peer) => peer === "B" ? "consultPeerSecondPrompt" : "consultPeerPrompt";
+const getConsultPrompt = (peer) => onlineSummary.getStatus()[consultPromptKey(peer)];
 // 讨论工具：consult-peer MCP server 把主模型的问题发到 /v1/consult；模型、提示词、保留天数每次重新读取。
 const consultPeer = createConsultPeer({
   complete: (request) => summaryModel.complete(request),
   isEnabled: () => onlineSummary.getStatus().consultPeer === true,
   getModel: () => onlineSummary.getStatus().consultPeerModel,
   getSecondModel: () => onlineSummary.getStatus().consultPeerSecondModel,
-  getPrompt: () => onlineSummary.getStatus().consultPeerPrompt,
+  getPrompt: getConsultPrompt,
   getRetentionDays: () => onlineSummary.getStatus().consultRetentionDays,
   onEvent: (details) => logEvent("consult-peer", "Peer consulted", details),
   onWarning: (details) => logWarn("consult-peer", "Peer consultation failed", details)
@@ -82,8 +84,8 @@ async function cleanupConsultations() {
     if (removed) logEvent("consult-peer", "Consultation cleanup", { removed_sessions: removed });
   } catch (_) { logWarn("consult-peer", "Consultation cleanup failed", { code: "cleanup_failed" }); }
 }
-const consultPromptStatus = () => {
-  const custom = onlineSummary.getStatus().consultPeerPrompt;
+const consultPromptStatus = (peer) => {
+  const custom = getConsultPrompt(peer);
   return { prompt: custom || DEFAULT_CONSULT_PROMPT, customPrompt: custom !== null };
 };
 
@@ -747,9 +749,9 @@ const authRouter = createAuthRouter({
   consultPrompt: {
     getStatus: consultPromptStatus,
     // 与内置提示词相同的文本按恢复默认处理，不保存副本。
-    configure: (prompt) => {
-      setGatewayFeatures({ consultPeerPrompt: prompt !== null && prompt.trim() === DEFAULT_CONSULT_PROMPT.trim() ? null : prompt });
-      return consultPromptStatus();
+    configure: (prompt, peer) => {
+      setGatewayFeatures({ [consultPromptKey(peer)]: prompt !== null && prompt.trim() === DEFAULT_CONSULT_PROMPT.trim() ? null : prompt });
+      return consultPromptStatus(peer);
     }
   },
   consultRetention: {

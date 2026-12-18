@@ -815,9 +815,10 @@ test("Peer Consult toggle, model and consultation APIs require the page guards a
     clear: async () => { calls.push("clear"); return 2; } };
   const consultRetention = { getStatus: () => ({ retentionDays: 30, retentionOptions: [7, 30, 0] }),
     configure: async (days) => { calls.push({ days }); return { retentionDays: days, retentionOptions: [7, 30, 0] }; } };
-  let custom = null;
-  const consultPrompt = { getStatus: () => ({ prompt: custom || "default", customPrompt: custom !== null }),
-    configure: (prompt) => { custom = prompt; return { prompt: custom || "default", customPrompt: custom !== null }; } };
+  const custom = { A: null, B: null };
+  const getPromptStatus = (peer) => ({ prompt: custom[peer] || "default", customPrompt: custom[peer] !== null });
+  const consultPrompt = { getStatus: getPromptStatus,
+    configure: (prompt, peer) => { custom[peer] = prompt; return getPromptStatus(peer); } };
   let reviewEnabled = false;
   const consultReview = { getStatus: () => reviewEnabled, configure: (value) => { reviewEnabled = value; return value; } };
   const { port, api } = await fixture(t, { consultPeer, consultPeerModels, consultPeerSecondModels, consultations, consultRetention, consultPrompt, consultReview });
@@ -828,12 +829,20 @@ test("Peer Consult toggle, model and consultation APIs require the page guards a
   assert.equal(reviewEnabled, false);
   assert.equal(JSON.parse((await reviewPost({ enabled: true })).text).reviewEnabled, true);
   assert.equal(JSON.parse((await api("/api/auth/status")).text).consultPeer.reviewEnabled, true);
-  const promptPost = (body) => api("/api/auth/consult-peer/prompt/configure", { method: "POST", body: JSON.stringify(body) });
-  assert.equal((await promptPost({ prompt: 3 })).status, 400);
-  assert.equal((await promptPost({ prompt: "x", extra: 1 })).status, 400);
-  assert.deepEqual(JSON.parse((await promptPost({ prompt: "Be strict." })).text).promptSettings, { available: true, prompt: "Be strict.", customPrompt: true });
-  assert.deepEqual(JSON.parse((await api("/api/auth/status")).text).consultPeer.promptSettings, { available: true, prompt: "Be strict.", customPrompt: true });
-  assert.equal(JSON.parse((await promptPost({ prompt: null })).text).promptSettings.customPrompt, false);
+  const promptPost = (body, headers) => api("/api/auth/consult-peer/prompt/configure", { method: "POST", body: JSON.stringify(body), headers });
+  for (const body of [{ prompt: 3 }, { prompt: "x", extra: 1 }, { peer: "B" }, { peer: "C", prompt: "x" }, { peer: null, prompt: "x" }]) {
+    assert.equal((await promptPost(body)).status, 400);
+  }
+  assert.equal((await promptPost({ peer: "B", prompt: "x" }, { Origin: "http://evil.test" })).status, 403);
+  const aPrompt = { available: true, prompt: "Be strict.", customPrompt: true };
+  const bPrompt = { available: true, prompt: "Find alternatives.", customPrompt: true };
+  assert.deepEqual(JSON.parse((await promptPost({ prompt: aPrompt.prompt })).text).promptSettings, aPrompt);
+  assert.deepEqual(JSON.parse((await promptPost({ peer: "B", prompt: bPrompt.prompt })).text).promptSettings, bPrompt);
+  const prompts = JSON.parse((await api("/api/auth/status")).text).consultPeer;
+  assert.deepEqual(prompts.promptSettings, aPrompt);
+  assert.deepEqual(prompts.secondPromptSettings, bPrompt);
+  assert.deepEqual(JSON.parse((await promptPost({ peer: "B", prompt: null })).text).promptSettings, { available: true, prompt: "default", customPrompt: false });
+  assert.deepEqual(JSON.parse((await api("/api/auth/status")).text).consultPeer.promptSettings, aPrompt);
   const status = JSON.parse((await api("/api/auth/status")).text).consultPeer;
   assert.deepEqual(status.retention, { available: true, retentionDays: 30, retentionOptions: [7, 30, 0] });
   const retention = (body) => api("/api/auth/consult-peer/retention/configure", { method: "POST", body: JSON.stringify(body) });
