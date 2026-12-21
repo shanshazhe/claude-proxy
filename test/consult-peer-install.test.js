@@ -26,7 +26,7 @@ const read = (file) => JSON.parse(fs.readFileSync(file, "utf8"));
 test("enable adds one entry and the flag, keeping other keys; disable removes only them", async (t) => {
   const f = fixture(t);
   fs.writeFileSync(f.globalConfig, JSON.stringify({ theme: "dark", mcpServers: { other: { command: "x" } } }));
-  assert.deepEqual(await f.installer.getStatus(), { state: "absent", reason: "", enabled: false });
+  assert.deepEqual(await f.installer.getStatus(), { state: "absent", reason: "", enabled: false, gatewayEnabled: false });
   const enabled = await f.installer.enable();
   assert.equal(enabled.changed, true);
   assert.equal(enabled.state, "installed");
@@ -42,6 +42,22 @@ test("enable adds one entry and the flag, keeping other keys; disable removes on
   assert.equal(disabled.enabled, false);
   assert.deepEqual(read(f.globalConfig), { theme: "dark", mcpServers: { other: { command: "x" } } });
   assert.equal(getStatus(f.configFile).consultPeer, false);
+});
+
+test("shared gateway and Claude registration can each be changed without touching the other", async (t) => {
+  const f = fixture(t);
+  assert.equal(await f.installer.configureGateway(true), true);
+  assert.equal(fs.existsSync(f.globalConfig), false);
+  assert.equal((await f.installer.getStatus()).gatewayEnabled, true);
+  await f.installer.enable({ registrationOnly: true });
+  const registered = fs.readFileSync(f.globalConfig);
+  assert.equal(await f.installer.configureGateway(false), false);
+  assert.deepEqual(fs.readFileSync(f.globalConfig), registered);
+  assert.equal((await f.installer.getStatus()).state, "installed");
+  await f.installer.configureGateway(true);
+  await f.installer.disable({ registrationOnly: true });
+  assert.equal(getStatus(f.configFile).consultPeer, true);
+  assert.equal((await f.installer.getStatus()).state, "absent");
 });
 
 test("creates the global config when absent and drops an emptied mcpServers on disable", async (t) => {

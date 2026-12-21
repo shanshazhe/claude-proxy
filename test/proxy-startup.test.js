@@ -92,6 +92,10 @@ function startProxy(platform, root, { installer, installerFactory, listen = "suc
       if (name === "../lib/project-memory-maintainer") return { createProjectMemoryMaintainer: () => ({ enqueue() {} }) };
       if (name === "../lib/credential-store") return { defaultStore: store };
       if (name === "../lib/model-discovery") return { createModelDiscovery: (options) => options.gptOnly ? getGptModels : getAvailableModels };
+      if (name === "../lib/opencode-config") return { createOpenCodeConfig: (options) => nativeRequire(name).createOpenCodeConfig({
+        ...options, home: root, env: {}, fetchImpl: async () => new Response(null, { status: 503 }) }) };
+      if (name === "../lib/pi-client-config") return { createPiClientConfig: (options) => nativeRequire(name).createPiClientConfig({
+        ...options, home: root, env: {} }) };
       if (name === "../lib/auth-server") return { createAuthRouter: (options) => {
         calls.authSetup = options.setup;
         calls.onCredentialsChanged = options.onCredentialsChanged;
@@ -124,6 +128,32 @@ function startProxy(platform, root, { installer, installerFactory, listen = "suc
   return { server, calls, logs, warns, fakeProcess, featureFile, configRoot, store };
 }
 const tick = () => new Promise((resolve) => setImmediate(resolve));
+
+test("startup refreshes managed client catalogs only after listening", async (t) => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "proxy-client-refresh-")));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const { createOpenCodeConfig } = require("../lib/opencode-config");
+  const { createPiClientConfig } = require("../lib/pi-client-config");
+  const openCode = createOpenCodeConfig({ home: root, env: {}, port: 8082,
+    listModels: async () => [{ id: "gpt-old" }] });
+  const pi = createPiClientConfig({ home: root, env: {}, port: 8082, provider: "claude-proxy", listModels: openCode.listPiModels });
+  await openCode.configure(true);
+  await pi.configure("models", true);
+  const openFile = path.join(root, ".config", "opencode", "opencode.jsonc");
+  const piFile = path.join(root, ".pi", "agent", "models.json");
+  const mcpFile = path.join(root, ".pi", "agent", "mcp.json");
+  const { server, calls } = startProxy("mac", root, { listen: "pending", catalog: async () => ({ data: [{ id: "gpt-new" }] }) });
+  await tick();
+  assert.match(fs.readFileSync(openFile, "utf8"), /gpt-old/);
+  assert.match(fs.readFileSync(piFile, "utf8"), /gpt-old/);
+  server.listenCallback();
+  await tick();
+  assert.match(fs.readFileSync(openFile, "utf8"), /gpt-new/);
+  assert.match(fs.readFileSync(piFile, "utf8"), /gpt-new/);
+  assert.equal(fs.existsSync(mcpFile), false);
+  assert.equal(calls.models.filter((options) => options?.requireComplete).length, 1);
+  assert.equal(calls.models.find((options) => options?.requireComplete).forceRefresh, false);
+});
 
 for (const platform of ["mac", "windows"]) {
   test(`${platform} startup saves maximum GPT capacity only after listening and leaves unchanged values untouched on restart`, async (t) => {

@@ -5,7 +5,7 @@ const os = require("os");
 const path = require("path");
 const crypto = require("crypto");
 const { execFileSync } = require("child_process");
-const { createOnlineSummary, createSummarySettings, getFeatureConfigPath, getStatus, setFeatures, render, measureSupersededReads, THRESHOLD_BYTES } = require("../lib/online-summary");
+const { createOnlineSummary, getSummaryClientSession, createSummarySettings, getFeatureConfigPath, getStatus, setFeatures, render, measureSupersededReads, THRESHOLD_BYTES } = require("../lib/online-summary");
 
 const large = "BEGIN\n" + "exact archived line\n".repeat(1800) + "END\n";
 const readTool = { name: "Read", input_schema: { type: "object", properties: { file_path: { type: "string" } } } };
@@ -38,6 +38,41 @@ function fixture(t) {
   return { root, archiveRoot, create, toggle, warnings, model, pack: create() };
 }
 const lastText = (body) => body.messages.at(-1).content[0].content[0].text;
+
+test("Pi and OpenCode summarize with native read instructions and separate session ledgers", async (t) => {
+  const { root, pack, model, archiveRoot } = fixture(t);
+  const uuid = "f10ce887-c29a-4919-a53c-b3755d96ce76";
+  for (const { kind, parameter, headers } of [
+    { kind: "pi", parameter: "path", headers: { "user-agent": "pi/1.10.0", "x-session-affinity": uuid } },
+    { kind: "opencode", parameter: "filePath", headers: { "x-opencode-session-id": "ses_fixture-42" } }
+  ]) {
+    const request = { headers: { host: "localhost:8082", ...headers }, socket: { remoteAddress: "127.0.0.1" } };
+    const body = addResult({ ...initial(uuid), metadata: undefined, tools: [{ name: "read", input_schema: { properties: {
+      [parameter]: { type: "string" }, offset: { type: "number" }, limit: { type: "number" }
+    } } }] }, "same-call", large, { call: { name: "bash" } });
+    const clientSession = getSummaryClientSession(request, body, 8082);
+    assert.equal(clientSession.kind, kind);
+    assert.equal(getSummaryClientSession({ ...request, headers: { ...request.headers, origin: "https://example.invalid" } }, body, 8082), undefined);
+    assert.equal((await pack.prepare(body)).body, body);
+    assert.equal((await pack.prepare(body, { clientSession: { kind } })).body, body);
+    await pack.prepare({ ...body, messages: body.messages.slice(0, 1) }, { clientSession });
+    const packed = await pack.prepare(body, { clientSession });
+    const text = lastText(packed.body);
+    assert.equal(packed.stats.summarized_results, 1);
+    assert.match(text, /use read with offset\/limit/);
+    const filename = JSON.parse(text.match(new RegExp(`${parameter}=("(?:[^"\\\\]|\\\\.)*")`))[1]);
+    assert.equal(path.dirname(path.dirname(filename)), archiveRoot);
+    assert.equal(fs.readFileSync(filename, "utf8"), large);
+    assert.match(path.basename(path.dirname(filename)), new RegExp(`^${kind}-[a-f0-9]{64}$`));
+    const replay = await pack.prepare(body, { clientSession });
+    assert.equal(lastText(replay.body), text);
+    const reading = addResult(body, "recall", large + "more", { call: { name: "read", input: { [parameter]: filename } } });
+    assert.equal(lastText((await pack.prepare(reading, { clientSession })).body), large + "more");
+  }
+  assert.equal(model.calls, 2);
+  assert.equal(fs.readdirSync(archiveRoot).length, 2);
+});
+
 const archiveFile = (text) => JSON.parse(text.match(/file_path=("(?:[^"\\]|\\.)*")/)[1]);
 
 function featureFixture(t) {

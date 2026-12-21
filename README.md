@@ -46,7 +46,7 @@ Claude Code / Anthropic Messages client
 - All three paths use Pi's model registry and `Models.stream()` with a normalized transcript. The gateway routes by catalog provider and API metadata.
 - Token counting and server search are separate operations. Counting uses the native read-only endpoint where registered and a marked local estimate otherwise; it never invokes generation. Search uses a registered Pi-backed capability on the same account.
 - `/v1/models` merges the live catalogs for the configured credentials. Pi's bundled metadata can describe a listed model but does not make unavailable models appear.
-- The local page (`/`, also `/login`) has a **Login** tab for device authorization and API keys, a **Settings** tab for CLI routing, Statusline setup, Online Summary settings, optional macOS service registration, and the gateway-maintained Project Code Memory switch, and a **Prompt Cache** tab with per-model cache hit rates. It does not collect account passwords. Login, credential storage, and the `OPENAI_API_KEY` override priority remain gateway-managed.
+- The local page (`/`, also `/login`) has a **Login** tab for device authorization and API keys, a **Settings** tab for shared gateway settings, including Online Summary and macOS service registration, and a **Claude Code** tab for CLI routing and Statusline setup, and the gateway-maintained Project Code Memory switch, and a **Prompt Cache** tab with per-model cache hit rates. It does not collect account passwords. Login, credential storage, and the `OPENAI_API_KEY` override priority remain gateway-managed.
 - The proxy remains CommonJS and loads the official Pi package through dynamic `import()`. `npm ci` installs it without a local patch. The gateway uses Pi's public hooks to preserve Claude-native fields, map available upstream errors, and collect native items for replay and WebSearch; it does not rewrite upstream SSE. Responses requests use Pi's tool schema defaults. If the client explicitly enables thinking without an effort, the gateway asks Pi for `medium`; Pi applies the model's supported level. The gateway rejects completed generation turns whose text or tool calls appear only in a Responses terminal event, rather than synthesizing content missing from Pi's output. For nested context-limit errors intercepted by the OpenAI SDK, it observes the structured code without modifying the SSE bytes, so Claude Code can compact and retry.
 
 Source layout: `lib/` contains provider, login, secure storage, setup, and cache modules; `web/login.html` is the local page; `mac/` and `windows/` contain platform proxies and launchers; `scripts/` contains feature-toggle utilities; and `test/` contains offline tests. The two `proxy.js` files are identical.
@@ -421,6 +421,14 @@ Status reports installed when the target `SKILL.md` matches the bundle; the butt
 
 **Open a new Claude session after installation.** The skill asks the model to load it before any code change; you can also invoke `/coding-discipline` explicitly. Skill use remains model-driven guidance, not hook enforcement.
 
+## Using Pi Coding Agent
+
+Open `/login#pi`, check that the displayed directory matches the terminal's `PI_CODING_AGENT_DIR` (default `~/.pi/agent`), then click **Configure Pi**. Select the `claude-proxy` provider using `/model`. Click Configure again to refresh model metadata; **Remove Config** removes only that unmodified provider. No default model, credentials, project settings, or installed extensions are changed. `models.json` supports JSONC and keeps comments outside the managed entry; `mcp.json` must remain strict JSON. Refresh after credential or upstream catalog changes. When the public catalog is unavailable, still-listed NVIDIA models keep the previous saved context limit. Use a profile path without symlink components.
+
+The independent **Peer Consult MCP** and **Web Access MCP** controls edit only their entries in Pi’s `mcp.json`. Peer Consult still requires the gateway feature to be on. Web Access keeps the bundle and its search settings when unregistered. Run `/reload` or restart Pi, and use `pi mcp list` to check the connections. The same operation never edits the Claude or OpenCode configurations.
+
+<!-- Non-minimal change (consent obtained): the user approved Pi support and the subsequent port to claude-proxy. -->
+
 ## Using OpenCode
 
 <!-- Non-minimal change (consent obtained): the user approved porting the OpenCode features to claude-proxy main. -->
@@ -434,6 +442,8 @@ Configure and **Remove Config** edit only `provider.claude-proxy` in the global 
 - **Peer Consult MCP** registers `mcp.claude-proxy-consult-peer`. The gateway's Peer Consult switch in Settings must also be on to make calls. OpenCode registration does not change Claude registration or enable repository access.
 - **Web Access MCP** registers `mcp.claude-proxy-web-access`, using the separately verified `pi-web-access` stdio bundle and the same `<CLI config directory>/pi-web-access/web-search.json`. It offers search, fetch, cached search content, and source checks. Node.js 22+ is required. It does not replace built-in WebSearch or change Claude configuration. Turning it off keeps the deployment and search settings.
 
+After successfully listening, the proxy refreshes already-managed Pi and OpenCode model lists once in the background. **Refresh Model Lists** in either tab requests a fresh discovery for both. Only complete, nonempty catalogs replace existing lists, and unconfigured or edited entries are left alone. No-op saves do not write files. Live NVIDIA context and vision declarations win; otherwise exact NVIDIA model IDs can use public capacity and input metadata without sending client model lists or credentials. A public lookup failure keeps previously saved metadata for still-listed NVIDIA models. Concurrent public lookups share one request; failures are cached briefly. While that catalog is unavailable, inference can reuse an image declaration from an unchanged, managed Pi or OpenCode entry for the exact NVIDIA model and local endpoint. If image support is explicitly denied or cannot be verified, the proxy rejects the image request rather than silently sending text only. A configured NVIDIA source returning no chat models is treated as a failed lookup; an unconfigured source does not block refresh.
+
 MCP registrations are independent of model configuration and each other. After toggling an MCP server, restart OpenCode.
 
 ## Web Access
@@ -445,7 +455,7 @@ NVIDIA and Copilot Claude models use built-in `WebSearch` without enabling anyth
 
 ## Peer Consult (experimental)
 
-**Enable Peer Consult** on the **Settings** tab registers a `consult-peer` MCP server (built-in Node modules only) that gives Claude a `consult_peer({ topic, message, images? })` tool. When a task is hard (a non-obvious design choice, an approach that keeps failing, a bug it cannot locate, a risky multi-file change) Claude describes the problem and relevant code to the **peer model** you select, then continues with the feedback. Turning it on increases token usage.
+**Enable Peer Consult in the gateway** on the **Settings** tab is shared by all clients. Register or remove Claude’s `consult-peer` MCP separately in the **Claude Code** tab. Pi and OpenCode keep their own registrations. Turning off the shared feature does not unregister an MCP or delete discussions. The server offers `consult_peer({ topic, message, images? })`. When a task is hard (a non-obvious design choice, an approach that keeps failing, a bug it cannot locate, a risky multi-file change) Claude describes the problem and relevant code to the **peer model** you select, then continues with the feedback. Turning it on increases token usage.
 
 - The tool is marked always-loaded and the server sends usage instructions, so Claude calls it on its own instead of only seeing a deferred tool name.
 - Each call is one round; a topic allows at most 10 rounds. The 11th call returns without calling the model.
@@ -572,6 +582,8 @@ Above them, **Last 7 days** shows per-day totals saved in `~/.claude/claude-prox
 - CLI model settings are cached by mtime. This is separate from upstream prompt caching, Responses replay, and Online Summary.
 
 ## Online Summary
+
+**Settings → Online Summary** applies to Claude Code, Pi, and OpenCode. The proxy uses native OpenCode session headers and Pi’s session affinity header, enabled in the managed Pi provider. Reload Pi after refreshing its managed models to pick up that option. Missing or invalid session IDs leave the original tool output in place. File reads and image results are not summarized. Archive recall uses the client's native read tool and its existing permissions; no access is automatically granted.
 
 Online Summary keeps large tool outputs from filling your main model's context. When a new tool output (other than `Read`) reaches the threshold (8 KiB by default), the proxy archives the original locally and asks a cheap model to extract what matters: the outcome (exit status, pass/fail totals), every distinct error or warning with its message and `file:line`, and the line numbers of the key lines. Your main model receives the summary plus those key lines **quoted verbatim by the proxy** with their original line numbers, and the archive path. The cheap model only selects lines; it never rewrites the quoted text. Line numbers match `Read`, so the main model can read more with `Read(file_path, offset, limit)` when needed.
 

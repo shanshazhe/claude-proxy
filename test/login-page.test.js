@@ -70,6 +70,108 @@ function pageHarness(_unused, { status, configure, requestImpl, fastWait = false
   };
 }
 
+test("Settings links and browser history activate the matching tab", () => {
+  const page = pageHarness(null);
+  page.element("tab-claude-code").listeners.click();
+  assert.equal(page.element("panel-claude-code").hidden, false);
+  page.window.location.hash = "#settings";
+  page.window.listeners.hashchange();
+  assert.equal(page.element("panel-settings").hidden, false);
+  assert.equal(page.element("panel-claude-code").hidden, true);
+  page.window.location.hash = "#unknown";
+  page.window.listeners.hashchange();
+  assert.equal(page.element("panel-settings").hidden, false);
+});
+
+test("Claude-specific cards have a separate tab and the shared Peer Consult switch is independent", async () => {
+  const html = fs.readFileSync(path.join(__dirname, "../web/login.html"), "utf8");
+  const settings = html.split('id="panel-settings"')[1].split('id="panel-claude-code"')[0];
+  const claude = html.split('id="panel-claude-code"')[1].split('id="panel-cache"')[0];
+  for (const id of ["cli-configure", "hud-install", "project-memory-enabled", "coding-discipline-install", "claude-peer-enabled"]) {
+    assert.ok(claude.includes(`id="${id}"`), id);
+    assert.ok(!settings.includes(`id="${id}"`), id);
+  }
+  for (const id of ["online-summary-enabled", "macos-service-configure", "consult-peer-enabled"]) {
+    assert.ok(settings.includes(`id="${id}"`), id);
+  }
+  const peer = { state: "absent", gatewayEnabled: false };
+  const page = pageHarness(async () => [], { status: () => ({ consultPeer: peer }), configure: async (url, options) => {
+    const { enabled } = JSON.parse(options.body);
+    if (url.includes("/gateway/")) peer.gatewayEnabled = enabled;
+    else peer.state = enabled ? "installed" : "absent";
+    return response({ ...peer, ok: true });
+  } });
+  await page.refresh();
+  page.element("tab-claude-code").listeners.click();
+  assert.equal(page.element("panel-claude-code").hidden, false);
+  const registration = page.element("claude-peer-enabled");
+  registration.checked = true;
+  await registration.listeners.change();
+  assert.equal(registration.checked, true);
+  assert.equal(page.element("consult-peer-enabled").checked, false);
+  assert.match(page.element("claude-peer-status").textContent, /Turn on Peer Consult in Settings/);
+  const gateway = page.element("consult-peer-enabled");
+  gateway.checked = true;
+  await gateway.listeners.change();
+  registration.checked = false;
+  await registration.listeners.change();
+  assert.equal(gateway.checked, true);
+  assert.equal(registration.checked, false);
+  assert.deepEqual(page.requests.filter(({ options }) => options.method === "POST").map(({ url }) => new URL(url).pathname),
+    ["/api/auth/consult-peer/claude/configure", "/api/auth/consult-peer/gateway/configure", "/api/auth/consult-peer/claude/configure"]);
+});
+
+test("both client tabs share one manual model refresh and report partial failure", async () => {
+  let release;
+  const page = pageHarness(async () => [], { requestImpl: async (url) => {
+    if (new URL(url).pathname === "/api/auth/client-models/refresh") return new Promise((resolve) => { release = resolve; });
+    return response({});
+  } });
+  const pi = page.element("pi-refresh-models");
+  const openCode = page.element("opencode-refresh-models");
+  const pending = pi.listeners.click();
+  assert.equal(pi.disabled, true);
+  assert.equal(openCode.disabled, true);
+  await openCode.listeners.click();
+  release(response({ pi: "updated", openCode: "failed" }));
+  await pending;
+  assert.equal(pi.disabled, false);
+  assert.equal(openCode.disabled, false);
+  assert.match(page.element("pi-refresh-status").textContent, /Pi: updated.*OpenCode: could not refresh/);
+  assert.equal(page.element("pi-refresh-status").textContent, page.element("opencode-refresh-status").textContent);
+  const posts = page.requests.filter(({ options }) => options.method === "POST");
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].options.body, "{}");
+});
+
+test("Pi tab shows the resolved directory and sends independent changes", async () => {
+  const state = { directory: "/fixture/pi", models: "absent", peer: "absent", web: "absent", gatewayEnabled: false };
+  const page = pageHarness(async () => [], { requestImpl: async (url, options) => {
+    const route = new URL(url).pathname;
+    if (route === "/api/auth/pi") return response(state);
+    if (route === "/api/auth/pi/configure") {
+      const { kind, enabled } = JSON.parse(options.body);
+      state[kind] = enabled ? "installed" : "absent";
+      return response({ ...state, changed: true });
+    }
+    return response({});
+  } });
+  page.element("tab-pi").listeners.click();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(page.element("panel-pi").hidden, false);
+  assert.match(page.element("pi-directory").textContent, /\/fixture\/pi/);
+  await page.element("pi-configure").listeners.click();
+  const peer = page.element("pi-peer-enabled");
+  peer.checked = true;
+  await peer.listeners.change();
+  await page.element("pi-remove").listeners.click();
+  assert.equal(peer.checked, true);
+  assert.equal(page.element("pi-web-enabled").checked, false);
+  assert.match(page.element("pi-peer-status").textContent, /Turn on Peer Consult/);
+  assert.deepEqual(page.requests.filter(({ options }) => options.method === "POST").map(({ options }) => JSON.parse(options.body)),
+    [{ kind: "models", enabled: true }, { kind: "peer", enabled: true }, { kind: "models", enabled: false }]);
+});
+
 test("OpenCode tab exposes independent configure/remove actions, busy state and conflict protection", async () => {
   const html = fs.readFileSync(path.join(__dirname, "../web/login.html"), "utf8");
   assert.match(html, /id="tab-opencode"[^>]*aria-controls="panel-opencode"/);

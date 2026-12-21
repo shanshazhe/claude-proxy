@@ -255,6 +255,30 @@ test("NVIDIA preserves namespaced model IDs and sends an explicit tool_choice of
   });
 });
 
+test("NVIDIA forwards confirmed images and rejects unsupported or unverified images before inference", async () => {
+  const id = "fixture/vision";
+  const messages = [{ role: "user", content: [{ type: "text", text: "Describe this fixture." },
+    { type: "image", source: { type: "base64", media_type: "image/png", data: "aW1hZ2U=" } }] }];
+  let lookups = 0;
+  let requests = 0;
+  const send = (input, published) => requestPiModel({ model: id, messages }, {
+    route: { id, input, owned_by: "nvidia", api: "openai-completions" }, apiKey: key,
+    getNvidiaImageInput: async (route) => { lookups++; assert.equal(route.id, id); return published; },
+    fetchImpl: async (_, options) => {
+      requests++;
+      const payload = JSON.parse(options.body);
+      assert.match(JSON.stringify(payload.messages), /data:image\/png;base64,aW1hZ2U=/);
+      return chatSse({ role: "assistant", content: "fixture" }, "stop");
+    }
+  });
+  await send(undefined, true);
+  await assert.rejects(send(["text"], true), { status: 400, message: /does not support image input/ });
+  await assert.rejects(send(undefined, false), { status: 400 });
+  await assert.rejects(send(undefined, undefined), { status: 503, message: /No image request was sent/ });
+  assert.equal(lookups, 3);
+  assert.equal(requests, 1);
+});
+
 test("NVIDIA sends tool_choice none with a deferred tool loaded by native Claude ToolSearch", async () => {
   const route = { id: glm, owned_by: "nvidia", api: "openai-completions" };
   const tools = [{ name: "lookup", defer_loading: true, input_schema: { type: "object" } }];

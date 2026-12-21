@@ -35,6 +35,47 @@ for (const kind of ["api", "codex"]) {
   });
 }
 
+test("client refresh forces discovery but rejects incomplete results even with retained rows", async () => {
+  let failing = false;
+  let calls = 0;
+  const getModels = createModelDiscovery({
+    gptOnly: true,
+    loadAuth: async () => ({ kind: "api", token: "fixture" }),
+    fetchImpl: async () => {
+      calls++;
+      if (failing) return { ok: false, status: 503 };
+      return ok({ data: [{ id: "gpt-test" }] });
+    }
+  });
+  assert.equal((await getModels({ requireComplete: true })).data.length, 1);
+  failing = true;
+  assert.equal(await getModels({ forceRefresh: true, requireComplete: true }), null);
+  assert.equal(calls, 2);
+  assert.equal((await getModels()).data.length, 1);
+  assert.equal(await getModels({ requireComplete: true }), null);
+  failing = false;
+  assert.equal((await getModels({ forceRefresh: true, requireComplete: true })).data.length, 1);
+  assert.equal(calls, 3);
+});
+
+test("a configured NVIDIA source with no chat models is incomplete, unlike a missing key", async () => {
+  const env = { NVIDIA_API_KEY: "fixture" };
+  let nvidia = [{ id: "fixture/nvidia-chat" }];
+  const getModels = createModelDiscovery({ env,
+    loadAuth: async () => ({ kind: "api", token: "fixture" }),
+    loadClaudeAuth: async () => { throw Object.assign(new Error("no Copilot fixture"), { missingCredential: true }); },
+    fetchImpl: async (url) => ok({ data: url.includes("integrate.api.nvidia.com") ? nvidia : [{ id: "gpt-test" }] })
+  });
+  const ids = (result) => result.data.map(({ id }) => id);
+  assert.deepEqual(ids(await getModels({ requireComplete: true })), ["gpt-test", "fixture/nvidia-chat"]);
+  nvidia = [];
+  assert.equal(await getModels({ requireComplete: true, forceRefresh: true }), null);
+  assert.deepEqual(ids(await getModels()), ["gpt-test", "fixture/nvidia-chat"]);
+  delete env.NVIDIA_API_KEY;
+  getModels.invalidate("nvidia");
+  assert.deepEqual(ids(await getModels({ requireComplete: true })), ["gpt-test"]);
+});
+
 test("GPT-only discovery does not reuse a failed full catalog's empty cache", async () => {
   let fail = true;
   let calls = 0;

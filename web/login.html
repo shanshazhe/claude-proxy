@@ -17,7 +17,7 @@
     }
     * { box-sizing: border-box; }
     body { margin: 0; min-height: 100vh; padding: 36px 16px; }
-    main { width: min(100%, 760px); margin: 0 auto; }
+    main { width: min(100%, 1080px); margin: 0 auto; }
     h1 { margin: 0 0 8px; font-size: clamp(1.55rem, 4vw, 2rem); }
     h2 { margin: 0 0 8px; font-size: 1.15rem; }
     p { line-height: 1.6; }
@@ -44,8 +44,9 @@
     textarea { width: 100%; min-height: 130px; resize: vertical; border: 1px solid #aab5c6; border-radius: 8px; padding: 12px; background: Canvas; color: CanvasText; font: 14px/1.5 ui-monospace, SFMono-Regular, Consolas, monospace; }
     .hint, .footnote { color: #526176; font-size: .92rem; }
     .summary { border-radius: 8px; background: #eef3fb; padding: 12px; overflow-wrap: anywhere; }
-    .tabs { display: flex; flex-wrap: wrap; gap: 6px; border-bottom: 1px solid #dce2ec; margin-bottom: 4px; }
-    .tabs .tab { background: transparent; color: inherit; border-radius: 8px 8px 0 0; border-bottom: 3px solid transparent; }
+    .tabs { display: flex; flex-wrap: nowrap; overflow-x: auto; gap: 6px; border-bottom: 1px solid #dce2ec; margin-bottom: 4px; }
+    .tabs .tab { flex: none; white-space: nowrap; background: transparent; color: inherit; border-radius: 8px 8px 0 0; border-bottom: 3px solid transparent; }
+    .tabs .tab:focus-visible { outline-offset: -3px; }
     .tabs .tab[aria-selected="true"] { border-bottom-color: #2457c5; color: #2457c5; }
     [role="tabpanel"][hidden] { display: none; }
     h3 { margin: 18px 0 8px; font-size: 1rem; }
@@ -106,10 +107,12 @@
     <nav class="tabs" role="tablist" aria-label="Page sections">
       <button id="tab-login" class="tab" type="button" role="tab" aria-controls="panel-login" aria-selected="true">Login</button>
       <button id="tab-settings" class="tab" type="button" role="tab" aria-controls="panel-settings" aria-selected="false" tabindex="-1">Settings</button>
+      <button id="tab-claude-code" class="tab" type="button" role="tab" aria-controls="panel-claude-code" aria-selected="false" tabindex="-1">Claude Code</button>
       <button id="tab-cache" class="tab" type="button" role="tab" aria-controls="panel-cache" aria-selected="false" tabindex="-1">Prompt Cache</button>
       <button id="tab-sessions" class="tab" type="button" role="tab" aria-controls="panel-sessions" aria-selected="false" tabindex="-1">Sessions</button>
       <button id="tab-consults" class="tab" type="button" role="tab" aria-controls="panel-consults" aria-selected="false" tabindex="-1">Consults</button>
       <button id="tab-opencode" class="tab" type="button" role="tab" aria-controls="panel-opencode" aria-selected="false" tabindex="-1">OpenCode</button>
+      <button id="tab-pi" class="tab" type="button" role="tab" aria-controls="panel-pi" aria-selected="false" tabindex="-1">Pi</button>
     </nav>
 
     <div id="panel-login" role="tabpanel" aria-labelledby="tab-login">
@@ -284,13 +287,6 @@
 
     <div id="panel-settings" role="tabpanel" aria-labelledby="tab-settings" hidden>
 
-    <section class="card" aria-labelledby="cli-heading">
-      <h2 id="cli-heading">Configure Claude CLI</h2>
-      <p>Configures the Claude CLI endpoint and placeholder authentication without changing your model choice. With GPT credentials, also sets up dynamic context capacity for new macOS zsh or Windows PowerShell terminals, unless explicitly disabled. Keep the proxy running. Existing routing keys are backed up; official credentials are untouched. Project, shell, and managed configuration overrides may still apply.</p>
-      <p id="cli-status" class="status" role="status" aria-live="polite">Loading configuration status…</p>
-      <button id="cli-configure" type="button" disabled>Configure Claude CLI</button>
-    </section>
-
     <section class="card" id="macos-service-card" aria-labelledby="macos-service-heading" hidden>
       <h2 id="macos-service-heading">Register macOS Service</h2>
       <p>Register a current-user login service and start it immediately. Active requests and login flows may be interrupted; this page will reconnect. The service depends on this repository and Node staying at their current paths.</p>
@@ -298,31 +294,9 @@
       <button id="macos-service-configure" type="button" disabled>Register macOS Service</button>
     </section>
 
-    <section class="card" aria-labelledby="project-memory-heading">
-      <h2 id="project-memory-heading">Gateway-maintained Project Code Memory</h2>
-      <p>When on, the gateway installs a query-only skill and adds a ProjectMemoryUpdate tool to Claude requests that can edit files. After a code change Claude calls it once and the gateway refreshes, adds and deletes records in the background with a cheaper model (Luna, then Haiku). Requires Claude CLI and Python 3.9+. When both are available and you have never changed this setting, the proxy turns it on at startup and upgrades an unchanged known older deployment after backing it up. Other existing skills stay untouched until you turn this on: they are moved to claude-proxy/skill-backups/ in your Claude CLI directory before installing the query-only skill. Without the dependencies it stays off and cannot be selected. Turning it off removes the skill only if unchanged and stays off; backups and project caches are kept. Claude Code shows one “No such tool available” line per update; this is expected. Open a new Claude session after changing it.</p>
-      <label class="toggle" for="project-memory-enabled"><input id="project-memory-enabled" type="checkbox" disabled> Enable gateway-maintained Project Code Memory</label>
-      <p id="project-memory-status" class="status" role="status" aria-live="polite">Loading Project Code Memory status…</p>
-    </section>
-
-    <section class="card" aria-labelledby="coding-discipline-heading">
-      <h2 id="coding-discipline-heading">Install Coding Discipline</h2>
-      <p>Install the bundled coding-discipline skill (MIT, adapted from andrej-karpathy-skills) into your Claude CLI skills directory. Requires Claude CLI; install it manually first. Each click replaces any existing coding-discipline skill with the bundled version.</p>
-      <p>Skill use is model-driven, not a hook. Open a new Claude session after installation.</p>
-      <p id="coding-discipline-status" class="status" role="status" aria-live="polite">Loading installation status…</p>
-      <button id="coding-discipline-install" type="button" disabled>Install Coding Discipline</button>
-    </section>
-
-    <section id="hud-card" class="card" aria-labelledby="hud-heading">
-      <h2 id="hud-heading">Configure Statusline</h2>
-      <p>Installs Claude HUD from its plugin marketplace and uses it as the statusline. Requires Claude CLI; login is not required.</p>
-      <label class="toggle" for="hud-install"><input id="hud-install" type="checkbox" disabled> Enable Statusline</label>
-      <p id="hud-status" class="status" role="status" aria-live="polite">Checking Claude CLI…</p>
-    </section>
-
     <section class="card" aria-labelledby="online-summary-heading">
       <h2 id="online-summary-heading">Online Summary</h2>
-      <p>Tool outputs at or above the threshold below (except Read) are summarized by a cheap model before they reach your main model: key facts plus verbatim key lines with line numbers. The full original stays on this computer for Read. Tool outputs are sent to the selected model's provider.</p>
+      <p>Claude Code, Pi and OpenCode can summarize eligible text tool outputs before they reach the main model. A recognized session ID is required. File reads stay untouched; the original text remains available through the client’s read tool and its file permissions still apply.</p>
       <label class="toggle" for="online-summary-enabled"><input id="online-summary-enabled" type="checkbox" disabled> Enable Online Summary</label>
       <label for="online-summary-model">Summary model</label>
       <select id="online-summary-model" disabled></select>
@@ -344,20 +318,20 @@
 
     <section class="card" aria-labelledby="consult-peer-heading">
       <h2 id="consult-peer-heading">Peer Consult</h2>
-      <p>Adds a <code>consult_peer</code> MCP tool to your Claude config for every project. Whenever Claude finds a problem hard (a design trade-off, an approach that keeps failing, a risky multi-file change), it can describe the problem to the peer model selected below and continue with its feedback. Each call is one round; a topic allows at most 10 rounds. Each Claude session keeps one discussion file, so the peer sees every earlier round of that session and its prompt cache is reused round after round. View the discussions in the Consults tab.</p>
-      <label class="toggle" for="consult-peer-enabled"><input id="consult-peer-enabled" type="checkbox" disabled> Enable Peer Consult <span class="badge">Experimental</span></label>
+      <p>Enable peer consultations for registered clients. Configure MCP registration separately in the Claude Code, Pi, or OpenCode tab. View discussions in Consults.</p>
+      <label class="toggle" for="consult-peer-enabled"><input id="consult-peer-enabled" type="checkbox" disabled> Enable Peer Consult in the gateway <span class="badge">Experimental</span></label>
       <label class="toggle" for="consult-peer-review"><input id="consult-peer-review" type="checkbox" disabled> Allow read-only repository access</label>
-      <p class="hint">When Claude passes <code>reviewRoot</code> in any consultation (not only reviews), the explicitly selected peer model may read that Git repository's working tree (tracked files including unstaged edits, plus untracked files not ignored by .gitignore; or only staged content when Claude asks for the index) with read, grep, find, ls and diff (uncommitted changes against HEAD, which also sends the old HEAD lines of changed files), never symlinks, dotfiles or common credential file names, and that content is sent to the model's provider. The filename filter is not secret detection: secrets committed in ordinary tracked files are sent as-is. No file writes or shell commands. Requires a working Git on this machine (on macOS, for example from the Xcode Command Line Tools) and works only on Git working trees: Claude must pass the repository root, and other folders cannot be read.</p>
+      <p class="hint">When Claude passes <code>reviewRoot</code> in any consultation (not only reviews), the explicitly selected peer model may read that Git repository's working tree (tracked files including unstaged edits, plus untracked files not ignored by .gitignore; or only staged content when the caller asks for the index) with read, grep, find, ls and diff (uncommitted changes against HEAD, which also sends the old HEAD lines of changed files), never symlinks, dotfiles or common credential file names, and that content is sent to the model's provider. The filename filter is not secret detection: secrets committed in ordinary tracked files are sent as-is. No file writes or shell commands. Requires a working Git on this machine (on macOS, for example from the Xcode Command Line Tools) and works only on Git working trees: The caller must pass the repository root, and other folders cannot be read.</p>
       <p id="consult-peer-review-status" class="status" role="status" aria-live="polite"></p>
-      <p class="hint">Turning this on increases token usage: every consultation sends the whole discussion so far to the peer model, and the peer's reply is added to Claude's context.</p>
+      <p class="hint">Turning this on increases token usage: every consultation sends the whole discussion so far to the peer model, and the peer's reply is added to the calling model's context.</p>
       <p id="consult-peer-status" class="status" role="status" aria-live="polite">Loading Peer Consult status…</p>
       <label for="consult-peer-model">Peer model</label>
       <select id="consult-peer-model" disabled></select>
-      <p class="hint">Whatever Claude writes in its question (code excerpts, errors) is sent to the selected model's provider. Registers <code>mcpServers.consult-peer</code> in your global Claude config (<code>~/.claude.json</code>); turning it off removes only that entry and keeps saved discussions. Open a new Claude session after changing the toggle; model changes apply immediately.</p>
+      <p class="hint">Questions and any supplied excerpts go to the selected peer provider. Model changes apply on the next consultation.</p>
       <p id="consult-peer-model-status" class="status" role="status" aria-live="polite">Loading peer model settings…</p>
       <label for="consult-peer-second-model">Second peer (meeting)</label>
       <select id="consult-peer-second-model" disabled></select>
-      <p class="hint">Optional. When set, every consultation goes to both peers in parallel and Claude gets both replies; in the next round each peer also sees the other's previous reply, so the three of them can discuss. Pick a model from a different provider for more independent opinions. This roughly doubles peer token usage, and the second peer also receives the session's earlier discussion (including earlier review replies). Turning it on or off rebuilds each peer's prompt cache once. Off keeps today's single-peer behavior.</p>
+      <p class="hint">Optional. When set, every consultation goes to both peers in parallel and the caller gets both replies; in the next round each peer also sees the other's previous reply, so the three of them can discuss. Pick a model from a different provider for more independent opinions. This roughly doubles peer token usage, and the second peer also receives the session's earlier discussion (including earlier review replies). Turning it on or off rebuilds each peer's prompt cache once. Off keeps today's single-peer behavior.</p>
       <p id="consult-peer-second-model-status" class="status" role="status" aria-live="polite"></p>
       <label for="consult-peer-prompt">Peer A system prompt</label>
       <textarea id="consult-peer-prompt" rows="12" spellcheck="false" disabled></textarea>
@@ -379,6 +353,45 @@
       <select id="consult-peer-retention" disabled></select>
       <p id="consult-peer-retention-status" class="status" role="status" aria-live="polite"></p>
     </section>
+    </div>
+
+    <div id="panel-claude-code" role="tabpanel" aria-labelledby="tab-claude-code" hidden>
+
+    <section class="card" aria-labelledby="cli-heading">
+      <h2 id="cli-heading">Configure Claude CLI</h2>
+      <p>Configures the Claude CLI endpoint and placeholder authentication without changing your model choice. With GPT credentials, also sets up dynamic context capacity for new macOS zsh or Windows PowerShell terminals, unless explicitly disabled. Keep the proxy running. Existing routing keys are backed up; official credentials are untouched. Project, shell, and managed configuration overrides may still apply.</p>
+      <p id="cli-status" class="status" role="status" aria-live="polite">Loading configuration status…</p>
+      <button id="cli-configure" type="button" disabled>Configure Claude CLI</button>
+    </section>
+
+    <section id="hud-card" class="card" aria-labelledby="hud-heading">
+      <h2 id="hud-heading">Configure Statusline</h2>
+      <p>Installs Claude HUD from its plugin marketplace and uses it as the statusline. Requires Claude CLI; login is not required.</p>
+      <label class="toggle" for="hud-install"><input id="hud-install" type="checkbox" disabled> Enable Statusline</label>
+      <p id="hud-status" class="status" role="status" aria-live="polite">Checking Claude CLI…</p>
+    </section>
+
+    <section class="card" aria-labelledby="project-memory-heading">
+      <h2 id="project-memory-heading">Gateway-maintained Project Code Memory</h2>
+      <p>When on, the gateway installs a query-only skill and adds a ProjectMemoryUpdate tool to Claude requests that can edit files. After a code change Claude calls it once and the gateway refreshes, adds and deletes records in the background with a cheaper model (Luna, then Haiku). Requires Claude CLI and Python 3.9+. When both are available and you have never changed this setting, the proxy turns it on at startup and upgrades an unchanged known older deployment after backing it up. Other existing skills stay untouched until you turn this on: they are moved to claude-proxy/skill-backups/ in your Claude CLI directory before installing the query-only skill. Without the dependencies it stays off and cannot be selected. Turning it off removes the skill only if unchanged and stays off; backups and project caches are kept. Claude Code shows one “No such tool available” line per update; this is expected. Open a new Claude session after changing it.</p>
+      <label class="toggle" for="project-memory-enabled"><input id="project-memory-enabled" type="checkbox" disabled> Enable gateway-maintained Project Code Memory</label>
+      <p id="project-memory-status" class="status" role="status" aria-live="polite">Loading Project Code Memory status…</p>
+    </section>
+
+    <section class="card" aria-labelledby="coding-discipline-heading">
+      <h2 id="coding-discipline-heading">Install Coding Discipline</h2>
+      <p>Install the bundled coding-discipline skill (MIT, adapted from andrej-karpathy-skills) into your Claude CLI skills directory. Requires Claude CLI; install it manually first. Each click replaces any existing coding-discipline skill with the bundled version.</p>
+      <p>Skill use is model-driven, not a hook. Open a new Claude session after installation.</p>
+      <p id="coding-discipline-status" class="status" role="status" aria-live="polite">Loading installation status…</p>
+      <button id="coding-discipline-install" type="button" disabled>Install Coding Discipline</button>
+    </section>
+
+      <section class="card" aria-labelledby="claude-peer-heading">
+        <h2 id="claude-peer-heading">Peer Consult MCP</h2>
+        <label class="toggle" for="claude-peer-enabled"><input id="claude-peer-enabled" type="checkbox" disabled> Register Peer Consult in Claude Code</label>
+        <p id="claude-peer-status" class="status" role="status" aria-live="polite">Loading registration status…</p>
+        <p class="hint">Changes only Claude’s MCP registration. The shared Peer Consult switch is in <a href="#settings">Settings</a>. Open a new Claude session after changing registration.</p>
+      </section>
     </div>
 
     <div id="panel-cache" role="tabpanel" aria-labelledby="tab-cache" hidden>
@@ -461,7 +474,9 @@
         <div class="row">
           <button id="opencode-configure" type="button" disabled>Configure OpenCode</button>
           <button id="opencode-remove" class="secondary" type="button" disabled>Remove Config</button>
+          <button id="opencode-refresh-models" class="secondary" type="button">Refresh Model Lists</button>
         </div>
+        <p id="opencode-refresh-status" class="status" role="status" aria-live="polite"></p>
       </section>
       <section class="card" aria-labelledby="opencode-peer-heading">
         <h2 id="opencode-peer-heading">Peer Consult MCP</h2>
@@ -477,12 +492,39 @@
       </section>
     </div>
 
+    <div id="panel-pi" role="tabpanel" aria-labelledby="tab-pi" hidden>
+      <section class="card" aria-labelledby="pi-heading">
+        <h2 id="pi-heading">Pi Coding Agent</h2>
+        <p class="hint">Configure a separate provider in Pi’s models.json. This refreshes the model list without changing your default model or copying API keys.</p>
+        <p id="pi-directory" class="hint"></p>
+        <p id="pi-models-status" class="status" role="status" aria-live="polite">Loading Pi configuration…</p>
+        <div class="row">
+          <button id="pi-configure" type="button" disabled>Configure Pi</button>
+          <button id="pi-remove" class="secondary" type="button" disabled>Remove Config</button>
+          <button id="pi-refresh-models" class="secondary" type="button">Refresh Model Lists</button>
+        </div>
+        <p id="pi-refresh-status" class="status" role="status" aria-live="polite"></p>
+      </section>
+      <section class="card" aria-labelledby="pi-peer-heading">
+        <h2 id="pi-peer-heading">Peer Consult MCP</h2>
+        <label><input id="pi-peer-enabled" type="checkbox" disabled> Register Peer Consult in Pi</label>
+        <p id="pi-peer-status" class="status" role="status" aria-live="polite"></p>
+        <p class="hint">The gateway’s Peer Consult switch in Settings must also be on. This does not enable repository access. Questions and any included excerpts go to the peer provider.</p>
+      </section>
+      <section class="card" aria-labelledby="pi-web-heading">
+        <h2 id="pi-web-heading">Web Access MCP</h2>
+        <label><input id="pi-web-enabled" type="checkbox" disabled> Register Web Access in Pi</label>
+        <p id="pi-web-status" class="status" role="status" aria-live="polite"></p>
+        <p class="hint">Search queries go to the configured search provider; fetches contact the requested sites. Disabling keeps the bundle and settings. Run /reload or restart Pi after changing MCP registration.</p>
+      </section>
+    </div>
+
     <p class="footnote">Local access only. Do not share device codes or API keys.</p>
   </main>
   <script nonce="__AUTH_NONCE__">
     "use strict";
 
-    const tabs = ["login", "settings", "cache", "sessions", "consults", "opencode"].map((name) => ({ name, tab: document.getElementById("tab-" + name), panel: document.getElementById("panel-" + name) }));
+    const tabs = ["login", "settings", "claude-code", "cache", "sessions", "consults", "opencode", "pi"].map((name) => ({ name, tab: document.getElementById("tab-" + name), panel: document.getElementById("panel-" + name) }));
     function selectTab(selected, focus) {
       for (const { name, tab, panel } of tabs) {
         const on = name === selected;
@@ -495,6 +537,7 @@
       if (selected === "cache") refreshCacheStats();
       if (selected === "sessions") refreshSnapshots();
       if (selected === "consults") refreshConsults();
+      if (selected === "pi") refreshPi();
       if (selected === "opencode") { refreshOpenCode(); refreshOpenCodePeer(); refreshOpenCodeWebAccess(); }
       scheduleConsultRefresh();
     }
@@ -509,6 +552,90 @@
     let nonce = document.querySelector('meta[name="auth-nonce"]').content;
     const apiHeaders = { "X-Auth-Nonce": nonce, "Accept": "application/json" };
     const providers = ["chatgpt", "copilot"];
+
+    const piConfigure = document.getElementById("pi-configure");
+    const piRemove = document.getElementById("pi-remove");
+    const piToggles = Object.fromEntries(["peer", "web"].map((kind) => [kind, document.getElementById(`pi-${kind}-enabled`)]));
+    let piSettings = {};
+    let piBusy = false;
+    let piVersion = 0;
+    function renderPi(kind, error) {
+      const managed = (state) => state === "installed" || state === "outdated";
+      const ready = (state) => state === "absent" || managed(state);
+      const messages = {
+        absent: "Not configured in Pi.",
+        installed: "Configured in Pi.",
+        outdated: "The saved registration needs a refresh. Configure Pi again or turn the MCP switch off and back on.",
+        conflict: "This entry already exists or was edited manually. It was left unchanged.",
+        unavailable: "Unable to read the Pi configuration. Check the file and its permissions."
+      };
+      document.getElementById("pi-directory").textContent = typeof piSettings.directory === "string" ? `Pi config directory: ${piSettings.directory}` : "";
+      piConfigure.disabled = piBusy || !ready(piSettings.models);
+      piRemove.disabled = piBusy || !managed(piSettings.models);
+      for (const key of ["models", "peer", "web"]) {
+        const state = piSettings[key];
+        if (piToggles[key]) {
+          piToggles[key].disabled = piBusy || !ready(state);
+          piToggles[key].checked = managed(state);
+        }
+        const hint = key === "peer" && state === "installed" && !piSettings.gatewayEnabled ? " Turn on Peer Consult in Settings before making a call." : "";
+        setMessage(document.getElementById(`pi-${key}-status`), (key === kind && error) || (messages[state] || messages.unavailable) + hint, key === kind && error ? "error" : "");
+      }
+    }
+    async function refreshPi() {
+      if (piBusy) return;
+      const version = ++piVersion;
+      const status = await apiRequest("/api/auth/pi").catch(() => ({}));
+      if (version !== piVersion) return;
+      piSettings = status;
+      renderPi();
+    }
+    async function changePi(kind, enabled) {
+      if (piBusy) return;
+      piBusy = true;
+      piVersion++;
+      renderPi();
+      let error;
+      try {
+        piSettings = await apiRequest("/api/auth/pi/configure", { method: "POST", body: JSON.stringify({ kind, enabled }), timeoutMs: 20000 });
+      } catch (failure) {
+        error = failure.name === "AbortError" ? "Unable to confirm the change. Check the current configuration before retrying." : failure.message;
+        piSettings = await apiRequest("/api/auth/pi").catch(() => ({}));
+      } finally {
+        piBusy = false;
+        renderPi(kind, error);
+      }
+    }
+    piConfigure.addEventListener("click", () => { if (!piConfigure.disabled) return changePi("models", true); });
+    piRemove.addEventListener("click", () => { if (!piRemove.disabled) return changePi("models", false); });
+    for (const [kind, toggle] of Object.entries(piToggles)) {
+      toggle.addEventListener("change", () => { if (!toggle.disabled) return changePi(kind, toggle.checked); });
+    }
+
+    const modelRefreshButtons = ["pi", "opencode"].map((id) => document.getElementById(`${id}-refresh-models`));
+    const modelRefreshMessages = ["pi", "opencode"].map((id) => document.getElementById(`${id}-refresh-status`));
+    let clientModelsRefreshing = false;
+    const showModelRefresh = (message, kind) => modelRefreshMessages.forEach((el) => setMessage(el, message, kind));
+    async function refreshClientModels() {
+      if (clientModelsRefreshing) return;
+      clientModelsRefreshing = true;
+      for (const button of modelRefreshButtons) button.disabled = true;
+      showModelRefresh("Refreshing managed Pi and OpenCode model lists…", "pending");
+      try {
+        const result = await apiRequest("/api/auth/client-models/refresh", { method: "POST", body: "{}", timeoutMs: 20000 });
+        const labels = { updated: "updated", unchanged: "already up to date", skipped: "skipped", failed: "could not refresh; existing settings kept" };
+        const changed = result.pi === "updated" || result.openCode === "updated";
+        const detail = changed ? " Reload or reopen your client to see changes." : "";
+        showModelRefresh(`Pi: ${labels[result.pi] || labels.failed}. OpenCode: ${labels[result.openCode] || labels.failed}.${detail}`,
+          result.pi === "failed" || result.openCode === "failed" ? "error" : "");
+      } catch (error) {
+        showModelRefresh(error.name === "AbortError" ? "Unable to confirm the model refresh." : error.message, "error");
+      } finally {
+        clientModelsRefreshing = false;
+        for (const button of modelRefreshButtons) button.disabled = false;
+      }
+    }
+    for (const button of modelRefreshButtons) button.addEventListener("click", refreshClientModels);
 
     const openCodeConfigure = document.getElementById("opencode-configure");
     const openCodeRemove = document.getElementById("opencode-remove");
@@ -638,7 +765,7 @@
         });
         if (response.status === 202 && path === "/api/auth/macos/service/configure") return { ...(await response.json()), _httpStatus: 202 };
         if (!response.ok) {
-          if (path.endsWith("/configure") || path.endsWith("/coding-discipline/install") || path === "/api/auth/opencode/remove") {
+          if (path.endsWith("/configure") || path.endsWith("/coding-discipline/install") || path === "/api/auth/opencode/remove" || path === "/api/auth/client-models/refresh") {
             const failure = await response.json();
             const fields = Array.isArray(failure.fields) ? ` ${failure.fields.join(", ")}` : "";
             throw Object.assign(new Error(`${failure.error || "Unable to configure. Please try again."}${fields}`), { httpStatus: response.status });
@@ -1093,7 +1220,7 @@
         document.getElementById("online-summary-model").disabled = true;
         document.getElementById("online-summary-threshold").disabled = true;
         document.getElementById("online-summary-retention").disabled = true;
-        for (const id of ["consult-peer-enabled", "consult-peer-review", "consult-peer-model", "consult-peer-second-model", "consult-peer-retention"]) document.getElementById(id).disabled = true;
+        for (const id of ["claude-peer-enabled", "consult-peer-enabled", "consult-peer-review", "consult-peer-model", "consult-peer-second-model", "consult-peer-retention"]) document.getElementById(id).disabled = true;
         renderConsultPeerPrompts({});
         if (!consultPeerMessage) setMessage(document.getElementById("consult-peer-status"), "Unable to load Peer Consult status. The setting is disabled.", "error");
         for (const id of ["online-summary-prompt", "online-summary-prompt-save", "online-summary-prompt-reset"]) document.getElementById(id).disabled = true;
@@ -1467,15 +1594,40 @@
       }
     }
     let lastConsultPeer = {};
+    let claudePeerBusy = false;
+    let claudePeerError = "";
+    function renderClaudePeer(status) {
+      const toggle = document.getElementById("claude-peer-enabled");
+      const installed = status.state === "installed";
+      toggle.checked = installed;
+      toggle.disabled = claudePeerBusy || !["installed", "absent", "conflict"].includes(status.state);
+      const message = claudePeerBusy ? "Saving…" : installed ? (status.gatewayEnabled ? "Registered in Claude Code." : "Registered. Turn on Peer Consult in Settings before making a call.")
+        : status.reason || "Not registered in Claude Code.";
+      setMessage(document.getElementById("claude-peer-status"), claudePeerError || message, claudePeerError ? "error" : "");
+    }
+    async function configureClaudePeer() {
+      const toggle = document.getElementById("claude-peer-enabled");
+      if (toggle.disabled) return;
+      const enabled = toggle.checked;
+      claudePeerBusy = true;
+      claudePeerError = "";
+      renderClaudePeer(lastConsultPeer || {});
+      try {
+        const result = await apiRequest("/api/auth/consult-peer/claude/configure", { method: "POST", body: JSON.stringify({ enabled }) });
+        lastConsultPeer = { ...lastConsultPeer, ...result };
+      } catch (error) { claudePeerError = error.message; }
+      finally { claudePeerBusy = false; renderClaudePeer(lastConsultPeer || {}); }
+    }
     function renderConsultPeer(status) {
       lastConsultPeer = status;
       const toggle = document.getElementById("consult-peer-enabled");
       const element = document.getElementById("consult-peer-status");
-      toggle.checked = consultPeerBusy && consultPeerWanted !== null ? consultPeerWanted : status.enabled === true;
-      toggle.disabled = consultPeerBusy || (status.state === "unavailable" && !status.enabled);
+      toggle.checked = consultPeerBusy && consultPeerWanted !== null ? consultPeerWanted : status.gatewayEnabled === true;
+      toggle.disabled = consultPeerBusy || typeof status.gatewayEnabled !== "boolean";
+      renderClaudePeer(status);
       const review = document.getElementById("consult-peer-review");
       review.checked = status.reviewEnabled === true;
-      review.disabled = consultPeerBusy || status.enabled !== true;
+      review.disabled = consultPeerBusy || status.gatewayEnabled !== true;
       const settings = { ...status.modelSettings, ...(consultPeerModelPending ? { model: consultPeerModelPending } : null) };
       const select = document.getElementById("consult-peer-model");
       const models = Array.isArray(settings.models) ? settings.models.filter((model) => typeof model === "string") : [];
@@ -1514,8 +1666,7 @@
       else setMessage(retentionStatus, "Checked at proxy start, every hour and when you change this. At most 50 sessions are kept either way.", "");
       if (consultPeerBusy && consultPeerWanted !== null) setMessage(element, "Saving…");
       else if (consultPeerMessage) setMessage(element, consultPeerMessage.text, consultPeerMessage.kind);
-      else if (status.enabled) setMessage(element, "On. The consult-peer MCP server is registered. Start a new Claude session to use it.", "success");
-      else if (status.state === "conflict" || status.state === "unavailable") setMessage(element, status.reason || "Peer Consult is unavailable.", "error");
+      else if (status.gatewayEnabled) setMessage(element, "On for all registered clients.", "success");
       else setMessage(element, "Off.", "");
     }
     async function saveConsultPeer(path, body, apply, onSuccess, onError) {
@@ -1533,18 +1684,22 @@
       renderConsultPeer(lastConsultPeer);
       await refreshStatus();
     }
-    function configureConsultPeer() {
+    async function configureConsultPeer() {
       const toggle = document.getElementById("consult-peer-enabled");
       if (consultPeerBusy || toggle.disabled) return;
       const wanted = toggle.checked;
-      consultPeerWanted = wanted; consultPeerMessage = null;
-      return saveConsultPeer("/api/auth/consult-peer/configure", { enabled: wanted }, (result) => {
-        if (result.ok !== true || result.enabled !== wanted) throw new Error("Peer Consult could not be configured.");
-      }, (result) => {
-        consultPeerMessage = { text: wanted
-          ? (result.replaced ? "On. Replaced the previous consult-peer entry (a backup of the previous config was kept). Start a new Claude session to use it." : "On. Start a new Claude session to use consult_peer.")
-          : "Off. The consult-peer entry was removed from your Claude config; saved discussions were kept.", kind: "success" };
-      }, (error) => { consultPeerMessage = { text: error.message || "Peer Consult could not be configured.", kind: "error" }; });
+      consultPeerBusy = true; consultPeerWanted = wanted; consultPeerMessage = null;
+      renderConsultPeer(lastConsultPeer);
+      try {
+        const result = await apiRequest("/api/auth/consult-peer/gateway/configure", { method: "POST", body: JSON.stringify({ enabled: wanted }) });
+        if (result.ok !== true || result.gatewayEnabled !== wanted) throw new Error("Peer Consult could not be configured.");
+        consultPeerMessage = { text: wanted ? "On for all registered clients." : "Off. Client registrations and discussions were kept.", kind: "success" };
+      } catch (error) {
+        consultPeerMessage = { text: error.message || "Peer Consult could not be configured.", kind: "error" };
+      }
+      consultPeerBusy = false; consultPeerWanted = null;
+      renderConsultPeer(lastConsultPeer);
+      await refreshStatus();
     }
     function saveConsultPeerModel(model) {
       consultPeerModelPending = model; consultPeerModelMessage = null;
@@ -1571,7 +1726,7 @@
         return option;
       }));
       select.value = chosen || "";
-      select.disabled = consultPeerBusy || settings.available !== true || status.enabled !== true;
+      select.disabled = consultPeerBusy || settings.available !== true || status.gatewayEnabled !== true;
       const element = document.getElementById("consult-peer-second-model-status");
       if (consultPeerSecondPending !== undefined) setMessage(element, "Saving second peer…");
       else if (consultPeerSecondMessage) setMessage(element, consultPeerSecondMessage.text, consultPeerSecondMessage.kind);
@@ -1612,6 +1767,7 @@
       }, () => { consultPeerRetentionMessage = { text: "Retention period saved; older discussions were cleaned up.", kind: "success" }; },
       (error) => { consultPeerRetentionMessage = { text: error.message || "Retention period could not be saved.", kind: "error" }; });
     }
+    document.getElementById("claude-peer-enabled").addEventListener("change", configureClaudePeer);
     document.getElementById("consult-peer-enabled").addEventListener("change", configureConsultPeer);
     document.getElementById("consult-peer-review").addEventListener("change", async (event) => {
       const status = document.getElementById("consult-peer-review-status");
@@ -1924,7 +2080,12 @@
     document.getElementById("snapshots-refresh").addEventListener("click", refreshSnapshots);
     document.getElementById("snapshots-clear").addEventListener("click", clearSnapshots);
 
-    for (const name of ["settings", "cache", "sessions", "consults", "opencode"]) if (window.location.hash === "#" + name) selectTab(name);
+    function selectTabFromHash() {
+      const name = window.location.hash?.slice(1) || "login";
+      if (tabs.some((tab) => tab.name === name)) selectTab(name);
+    }
+    window.addEventListener("hashchange", selectTabFromHash);
+    selectTabFromHash();
     refreshStatus();
   </script>
 </body>

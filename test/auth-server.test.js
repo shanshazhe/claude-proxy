@@ -50,6 +50,59 @@ async function fixture(t, options = {}) {
   return { port, router, page, nonce, store, api };
 }
 
+test("shared Peer Consult and Claude registration use separate protected routes", async (t) => {
+  const operations = [];
+  const consultPeer = {
+    getStatus: async () => ({ state: "installed", enabled: true, gatewayEnabled: true }),
+    configureGateway(enabled) { operations.push(["gateway", enabled]); return enabled; },
+    enable(options) { operations.push(["register", options]); return { ok: true }; },
+    disable(options) { operations.push(["unregister", options]); return { ok: true }; }
+  };
+  const { api } = await fixture(t, { consultPeer });
+  const post = (kind, body, headers) => api(`/api/auth/consult-peer/${kind}configure`, { method: "POST", body: JSON.stringify(body), headers });
+  assert.equal((await post("gateway/", { enabled: true }, { Origin: "https://example.invalid" })).status, 403);
+  assert.equal((await post("claude/", { enabled: true, extra: true })).status, 400);
+  assert.deepEqual(JSON.parse((await post("gateway/", { enabled: true })).text), { ok: true, gatewayEnabled: true });
+  assert.equal(JSON.parse((await post("claude/", { enabled: false })).text).state, "installed");
+  assert.equal((await post("", { enabled: true })).status, 200);
+  assert.deepEqual(operations, [["gateway", true], ["unregister", { registrationOnly: true }], ["register", undefined]]);
+});
+
+test("manual client model refresh uses the guarded empty-object POST", async (t) => {
+  let calls = 0;
+  const route = "/api/auth/client-models/refresh";
+  const { port, api } = await fixture(t, { refreshClientModels: async () => {
+    calls++;
+    return { pi: "updated", openCode: "private error", extra: "not returned" };
+  } });
+  assert.equal((await request(port, route, { method: "POST", body: "{}" })).status, 403);
+  assert.equal((await api(route)).status, 405);
+  assert.equal((await api(route, { method: "POST", body: '{"force":true}' })).status, 400);
+  assert.equal(calls, 0);
+  assert.deepEqual(JSON.parse((await api(route, { method: "POST", body: "{}" })).text), { pi: "updated", openCode: "failed" });
+  assert.equal(calls, 1);
+});
+
+test("Pi settings require guarded local requests and expose only client configuration state", async (t) => {
+  const calls = [];
+  const state = { directory: "/fixture/agent", models: "absent", peer: "absent", web: "absent", gatewayEnabled: false };
+  const { port, api } = await fixture(t, { piClient: {
+    getStatus: () => ({ ...state, private: "secret-fixture" }),
+    configure(kind, enabled) { calls.push([kind, enabled]); return { ...state, [kind]: "installed", changed: true }; }
+  } });
+  const post = (body, headers) => api("/api/auth/pi/configure", { method: "POST", body: JSON.stringify(body), headers });
+  assert.equal((await request(port, "/api/auth/pi")).status, 403);
+  assert.deepEqual(JSON.parse((await api("/api/auth/pi")).text), state);
+  assert.equal((await post({ kind: "models", enabled: true }, { Origin: "http://elsewhere.test" })).status, 403);
+  assert.equal((await post({ kind: "models", enabled: true, path: "/elsewhere" })).status, 400);
+  assert.equal((await post({ kind: "invalid", enabled: true })).status, 400);
+  assert.deepEqual(calls, []);
+  for (const kind of ["models", "peer", "web"]) {
+    assert.deepEqual(JSON.parse((await post({ kind, enabled: true })).text), { ...state, [kind]: "installed", changed: true });
+  }
+  assert.deepEqual(calls, [["models", true], ["peer", true], ["web", true]]);
+});
+
 test("OpenCode routes require the local nonce, same-origin JSON and explicit configure/remove posts", async (t) => {
   const operations = [];
   const base = "/api/auth/opencode";

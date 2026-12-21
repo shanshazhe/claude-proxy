@@ -21,11 +21,12 @@
   `fetch_content`, `get_search_content` and `source_check` tools over stdio, same
   `web-search.json` configuration discovery (`$PI_CODING_AGENT_DIR/web-search.json`, else
   `$XDG_CONFIG_HOME/pi-web-access/web-search.json`, defaulting to the platform config dir).
-- The bundle is deployed by the OpenCode tab's Web Access MCP toggle to
-  `<CLI root>/claude-proxy-opencode/pi-web-access/` and registered only in OpenCode as
-  `mcp.claude-proxy-web-access`, with `PI_CODING_AGENT_DIR=<CLI root>/pi-web-access`.
-  Disabling removes only that unmodified OpenCode entry. The deployed files,
-  `web-search.json`, and the gateway's built-in search bundle are unchanged.
+- The OpenCode and Pi tabs deploy the same bundle to
+  `<CLI root>/claude-proxy-opencode/pi-web-access/` and register
+  `mcp.claude-proxy-web-access` or `mcpServers.claude-proxy-web-access`, respectively.
+  Both use `PI_CODING_AGENT_DIR=<CLI root>/pi-web-access`. Disabling removes only
+  that client's unmodified entry; the deployed files, `web-search.json`, and the
+  gateway's built-in search bundle are unchanged.
 - Files installed: `pi-web-access.mjs`, `LICENSE`. `manifest.json` records their SHA-256
   hashes; the installer refuses to publish a bundle that does not match them.
 - Upstream ships no standalone `web-search.json` example and no tests for the MCP transport;

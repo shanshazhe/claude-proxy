@@ -148,7 +148,7 @@ test("OpenCode fills only missing NVIDIA context using exact matches in a public
 });
 
 test("only missing NVIDIA context triggers a lookup and unavailable metadata leaves the fallback intact", async (t) => {
-  const rows = [{ id: "vendor/known", context_window: 131072 }, { id: "gpt-test" }];
+  const rows = [{ id: "vendor/known", owned_by: "nvidia", context_window: 131072, input: ["text"] }, { id: "gpt-test" }];
   let fetched = 0;
   const { config, file } = fixture(t, () => rows, { fetchImpl: async () => { fetched++; return new Response("invalid JSON"); } });
   await config.configure(true);
@@ -182,6 +182,71 @@ test("an unavailable public catalog keeps saved NVIDIA capacities, but never kee
   rows = [{ ...model, context_window: 131072 }];
   await refresh(async () => { assert.fail("known runtime capacity needs no lookup"); });
   assert.equal(limit(), 131072);
+});
+
+test("Pi and OpenCode use the exact NVIDIA image declaration without overriding live text-only support", async (t) => {
+  const vision = "nvidia/nemotron-3.5-super-vl-120b-a12b";
+  const rows = [{ id: vision, context_window: 131072 }, { id: "nvidia/live-text", input: ["text"] },
+    { id: "nvidia/live-no", capabilities: { supports: { vision: false } } }, { id: "nvidia/wrong-id" },
+    { id: "key-provider/openrouter/" + vision }, { id: "nvidia/no-match" }];
+  const image = (id) => ({ id, modalities: { input: ["text", "image", "video"] }, limit: { context: 1048576 } });
+  const nvidia = { id: "nvidia", api: "https://integrate.api.nvidia.com/v1", models: {
+    [vision]: image(vision), "nvidia/live-text": image("nvidia/live-text"), "nvidia/live-no": image("nvidia/live-no"),
+    "nvidia/wrong-id": image("nvidia/other"), "nvidia/not-routed": image("nvidia/not-routed")
+  } };
+  for (const row of rows) if (!row.id.startsWith("key-provider/")) row.owned_by = "nvidia";
+  let requests = 0;
+  const { config, home, dir, file } = fixture(t, () => rows, { fetchImpl: async () => { requests++; return Response.json({ nvidia }); } });
+  // Even when NVIDIA already supplies context, missing image metadata needs a lookup.
+  for (const row of rows) row.context_window = 131072;
+  await config.configure(true);
+  const models = JSON.parse(read(file)).provider[id].models;
+  assert.deepEqual(models[catalogModelId(vision)].modalities, { input: ["text", "image"], output: ["text"] });
+  assert.equal(models[catalogModelId(vision)].limit.context, 131072);
+  for (const row of rows.slice(1)) assert.equal(models[catalogModelId(row.id)].modalities, undefined);
+  assert.equal(models[catalogModelId("nvidia/not-routed")], undefined);
+  const { models: pi } = await config.listPiModels();
+  assert.deepEqual(pi.find(({ id }) => id === catalogModelId(vision)).input, ["text", "image"]);
+  for (const model of pi.filter(({ id }) => id !== catalogModelId(vision))) assert.deepEqual(model.input, ["text"]);
+  assert.equal(requests, 1);
+
+  const offline = createOpenCodeConfig({ home, env: { XDG_CONFIG_HOME: path.dirname(dir) }, port: 8910,
+    listModels: () => rows, fetchImpl: async () => new Response(null, { status: 503 }) });
+  assert.equal((await offline.configure(true)).changed, false);
+  const { models: retained } = await offline.listPiModels(pi);
+  assert.deepEqual(retained, pi);
+});
+
+test("NVIDIA vision lookup coalesces failures and reuses only an unchanged managed image declaration during the outage", async (t) => {
+  const row = { id: "fixture/vision", owned_by: "nvidia" };
+  const wireId = catalogModelId(row.id, row.owned_by);
+  const catalog = (models) => Response.json({ nvidia: { id: "nvidia", api: "https://integrate.api.nvidia.com/v1", models } });
+  const { config, home, dir, file, write } = fixture(t, () => [row], { fetchImpl: async () => catalog({
+    [row.id]: { id: row.id, modalities: { input: ["text", "image"] } }
+  }) });
+  await config.configure(true);
+  const make = (fetchImpl, port = 8910) => createOpenCodeConfig({ home, env: { XDG_CONFIG_HOME: path.dirname(dir) }, port, fetchImpl });
+  let requests = 0;
+  let finish;
+  const gate = new Promise((resolve) => { finish = resolve; });
+  const offline = make(async () => { requests++; await gate; return new Response(null, { status: 503 }); });
+  const first = offline.getNvidiaImageInput(row);
+  const second = offline.getNvidiaImageInput(row);
+  finish();
+  assert.deepEqual(await Promise.all([first, second]), [true, true]);
+  assert.equal(await offline.getNvidiaImageInput(row), true);
+  assert.equal(requests, 1);
+  assert.equal(await offline.getNvidiaImageInput({ ...row, input: ["text"] }), false);
+  assert.equal(await make(async () => new Response(null, { status: 503 }), 8911).getNvidiaImageInput(row), undefined);
+  assert.equal(await make(async () => catalog({ other: { id: "other", modalities: { input: ["text"] } } })).getNvidiaImageInput(row), undefined);
+  assert.equal(await make(async () => catalog({ [row.id]: { id: row.id, modalities: { input: ["text"] } } })).getNvidiaImageInput(row), false);
+  const edited = JSON.parse(read(file));
+  edited.provider[id].models[wireId].name = "Manually edited";
+  write("opencode.jsonc", JSON.stringify(edited));
+  assert.equal(await offline.getNvidiaImageInput(row), undefined);
+  assert.equal(await offline.getNvidiaImageInput(row, (key) => key === wireId), true);
+  assert.equal(await offline.getNvidiaImageInput({ ...row, id: "fixture/other" }, (key) => key === wireId), undefined);
+  assert.equal(requests, 1);
 });
 
 test("rejects a stale Configure when credentials change while public capacity is being looked up", async (t) => {

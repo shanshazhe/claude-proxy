@@ -11,11 +11,12 @@ const { selectModel, catalogModelId, toGatewayModels } = require("../lib/model-r
 const { createModelDiscovery } = require("../lib/model-discovery");
 const { parseWebSearchRequest, runWebSearch, toAnthropicMessage, toAnthropicEvents } = require("../lib/web-search");
 const { createOnlineSummary, createSummarySettings, createConsultPeerModelSettings, createConsultPeerSecondModelSettings, measureSupersededReads,
-  setFeatures: setGatewayFeatures, RETENTION_OPTIONS } = require("../lib/online-summary");
+  getSummaryClientSession, setFeatures: setGatewayFeatures, RETENTION_OPTIONS } = require("../lib/online-summary");
 const { createSummaryModel, DEFAULT_PROMPT: DEFAULT_SUMMARY_PROMPT } = require("../lib/summary-model");
 const { defaultStore: credentialStore } = require("../lib/credential-store");
 const { createAuthRouter } = require("../lib/auth-server");
 const { createOpenCodeConfig } = require("../lib/opencode-config");
+const { createPiClientConfig } = require("../lib/pi-client-config");
 const { createOpenCodeWebAccess } = require("../lib/opencode-web-access");
 const { createClaudeSetup, getClaudeConfigRoot } = require("../lib/claude-setup");
 const { createMacosService } = require("../lib/macos-service");
@@ -717,9 +718,10 @@ const projectMemoryInstaller = createProjectMemoryInstaller({ configRoot: getCla
 const claudeLauncherInstaller = createClaudeLauncherInstaller({ store: credentialStore });
 const claudeSetup = createClaudeSetup({ store: credentialStore, getGptModels, launcherInstaller: claudeLauncherInstaller });
 const webAccess = createWebAccessBackend({ configRoot: getClaudeConfigRoot() });
-const openCode = createOpenCodeConfig({ port: PORT, webAccess: createOpenCodeWebAccess({ configRoot: getClaudeConfigRoot() }),
+const clientWebAccess = createOpenCodeWebAccess({ configRoot: getClaudeConfigRoot() });
+const openCode = createOpenCodeConfig({ port: PORT, webAccess: clientWebAccess,
   isPeerEnabled: () => onlineSummary.getStatus().consultPeer === true,
-  listModels: async () => (await getAvailableModels({ waitForRefresh: true })).data });
+  listModels: async (options) => (await getAvailableModels({ waitForRefresh: true, ...options }))?.data ?? [] });
 // 缓存统计既写日志，也保留在内存里供本地页面的 Prompt Cache 标签查看。
 const cacheStats = createCacheStats();
 // 按天累计的节省统计落盘保留 7 天，供 Prompt Cache 标签判断摘要阈值。
@@ -731,7 +733,32 @@ function recordCacheUsage(requestId, message, usage) {
 }
 // 开关打开时按 session 覆盖保存客户端原样发来的请求，供本地页面的 Sessions 标签查看。
 const requestSnapshots = createRequestSnapshots({ onError: (error) => logWarn("snapshots", "Request snapshot write failed", { code: error.code || "error" }) });
+const piClient = createPiClientConfig({ provider: "claude-proxy", port: PORT,
+  listModels: openCode.listPiModels, webAccess: clientWebAccess,
+  isPeerEnabled: () => onlineSummary.getStatus().consultPeer === true });
+let pendingClientRefresh;
+function refreshClientModels({ forceRefresh = false } = {}) {
+  if (pendingClientRefresh) return pendingClientRefresh;
+  let catalog;
+  const load = () => catalog ||= openCode.loadClientCatalog({ requireComplete: true, forceRefresh }).then((snapshot) => ({
+    ...snapshot, assertCurrent() {
+      if (shutdownStarted) throw new Error("Proxy is shutting down");
+      snapshot.assertCurrent();
+    }
+  }));
+  const refresh = async (client) => {
+    try {
+      const result = await client.refreshModels(load);
+      return result === null ? "skipped" : result.changed ? "updated" : "unchanged";
+    } catch (_) { return "failed"; }
+  };
+  pendingClientRefresh = Promise.all([refresh(piClient), refresh(openCode)])
+    .then(([pi, openCode]) => ({ pi, openCode })).finally(() => { pendingClientRefresh = null; });
+  return pendingClientRefresh;
+}
 const authRouter = createAuthRouter({
+  piClient,
+  refreshClientModels: () => refreshClientModels({ forceRefresh: true }),
   port: PORT,
   openCode,
   cacheStats,
@@ -850,7 +877,7 @@ const server = http.createServer(async (req, res) => {
         const raw = Buffer.concat(bodyChunks, bodyBytes).toString("utf8");
         const body = JSON.parse(raw);
         if (!readOnly) requestSnapshots.record(raw, body);
-        const prepared = await onlineSummary.prepare(body, { readOnly });
+        const prepared = await onlineSummary.prepare(body, { readOnly, clientSession: getSummaryClientSession?.(req, body, req.socket?.localPort || PORT) });
         if (prepared.stats.packed_results || prepared.stats.recalled_results) {
           logEvent(requestId, "Gateway online summary", prepared.stats);
         }
@@ -898,6 +925,7 @@ const server = http.createServer(async (req, res) => {
           return;
         }
         const requestOptions = { route, clientHeaders: req.headers, url: req.url,
+          getNvidiaImageInput: (row) => openCode.getNvidiaImageInput(row, piClient.hasSavedImageInput),
           onReplayFailure: (counts) => logEvent(requestId, "Codex replay failure", counts) };
         if (isStream) {
           // Client wants streaming - bridge unified Pi events to Anthropic SSE.
@@ -994,6 +1022,9 @@ server.listen(PORT, "127.0.0.1", () => {
   console.log(`claude-proxy running on http://127.0.0.1:${PORT}`);
   console.log(`本地登录页面：http://127.0.0.1:${PORT}/login`);
   console.log(`凭据存储目录：${credentialStore.directory}`);
+  void refreshClientModels().then(({ pi, openCode }) => {
+    logEvent("client-models", "Startup client model refresh", { pi, openCode });
+  });
   // 已登录 GPT 时异步探测并保存最大容量；未登录跳过，失败保留旧值，重启后重试。
   claudeSetup.syncGptContextCapacity().then((result) => {
     if (result.success) logEvent("claude-setup", "GPT context capacity saved", { tokens: result.tokens });
