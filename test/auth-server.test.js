@@ -50,6 +50,90 @@ async function fixture(t, options = {}) {
   return { port, router, page, nonce, store, api };
 }
 
+test("OpenCode routes require the local nonce, same-origin JSON and explicit configure/remove posts", async (t) => {
+  const operations = [];
+  const base = "/api/auth/opencode";
+  const { port, api } = await fixture(t, { openCode: {
+    getStatus: () => ({ state: "absent", secret: "private-test-key" }),
+    configure: (enabled) => {
+      operations.push(enabled);
+      if (!enabled) throw Object.assign(new Error("private-test-path"), { code: "OPENCODE_CONFLICT" });
+      return { state: "installed", changed: true, config: "private-config" };
+    }
+  } });
+  assert.equal((await request(port, base)).status, 403);
+  assert.equal((await api(base, { headers: { Host: `other.test:${port}` } })).status, 403);
+  assert.deepEqual(JSON.parse((await api(base)).text), { state: "absent" });
+  for (const action of ["configure", "remove"]) {
+    const url = `${base}/${action}`;
+    assert.equal((await api(url)).status, 405);
+    assert.equal((await api(url, { method: "POST", body: "{}", headers: { Origin: "http://other.test" } })).status, 403);
+    assert.equal((await api(url, { method: "POST", body: "{}", headers: { "Content-Type": "text/plain" } })).status, 403);
+    assert.equal((await api(url, { method: "POST", body: '{"path":"elsewhere"}' })).status, 400);
+  }
+  assert.deepEqual(operations, []);
+  const configure = await api(`${base}/configure`, { method: "POST", body: "{}" });
+  assert.equal(configure.status, 200);
+  assert.equal(configure.headers["access-control-allow-origin"], undefined);
+  assert.deepEqual(JSON.parse(configure.text), { state: "installed", changed: true });
+  const remove = await api(`${base}/remove`, { method: "POST", body: "{}" });
+  assert.equal(remove.status, 409);
+  assert.match(remove.text, /left unchanged/);
+  assert.doesNotMatch(remove.text, /private/);
+  assert.deepEqual(operations, [true, false]);
+});
+
+test("OpenCode routes expose only the recognized provider policy keys and return actionable conflicts", async (t) => {
+  let blockedBy = "enabled_providers";
+  let errorCode = "OPENCODE_PROVIDER_BLOCKED";
+  const { api } = await fixture(t, { openCode: {
+    getStatus: () => ({ state: "installed", blockedBy, privateList: ["synthetic-secret"] }),
+    configure: (enabled) => {
+      if (enabled) throw Object.assign(new Error("synthetic-secret"), { code: errorCode });
+      return { state: "absent", blockedBy, changed: true };
+    }
+  } });
+  const base = "/api/auth/opencode";
+  assert.deepEqual(JSON.parse((await api(base)).text), { state: "installed", blockedBy });
+  const refused = await api(`${base}/configure`, { method: "POST", body: "{}" });
+  assert.equal(refused.status, 409);
+  assert.match(refused.text, /enabled_providers.*disabled_providers/);
+  assert.doesNotMatch(refused.text, /synthetic-secret/);
+  errorCode = "OPENCODE_CREDENTIALS_CHANGED";
+  const stale = await api(`${base}/configure`, { method: "POST", body: "{}" });
+  assert.equal(stale.status, 409);
+  assert.match(JSON.parse(stale.text).error, /credentials changed.*left unchanged.*Configure OpenCode again/i);
+  assert.deepEqual(JSON.parse((await api(`${base}/remove`, { method: "POST", body: "{}" })).text), { state: "absent", blockedBy, changed: true });
+  blockedBy = "synthetic-secret";
+  assert.deepEqual(JSON.parse((await api(base)).text), { state: "installed" });
+});
+
+test("OpenCode Web Access reuses local guards and exposes only registration status", async (t) => {
+  const changes = [];
+  const { port, api } = await fixture(t, { openCode: {
+    getWebAccessStatus: () => ({ state: "absent", privatePath: "synthetic-private-path" }),
+    configureWebAccess: async (enabled) => {
+      changes.push(enabled);
+      if (!enabled) throw Object.assign(new Error("synthetic-private-path"), { code: "OPENCODE_WEB_ACCESS_CONFLICT" });
+      return { state: "installed", changed: true, privatePath: "synthetic-private-path" };
+    }
+  } });
+  const base = "/api/auth/opencode/web-access";
+  const post = (body, headers) => api(base + "/configure", { method: "POST", body: JSON.stringify(body), headers });
+  assert.equal((await request(port, base)).status, 403);
+  assert.deepEqual(JSON.parse((await api(base)).text), { state: "absent" });
+  assert.equal((await api(base + "/configure")).status, 405);
+  assert.equal((await post({ enabled: true }, { Origin: "http://elsewhere.test" })).status, 403);
+  assert.equal((await post({ enabled: true, command: ["unexpected"] })).status, 400);
+  assert.deepEqual(changes, []);
+  assert.deepEqual(JSON.parse((await post({ enabled: true })).text), { state: "installed", changed: true });
+  const conflict = await post({ enabled: false });
+  assert.equal(conflict.status, 409);
+  assert.match(conflict.text, /left unchanged/);
+  assert.doesNotMatch(conflict.text, /synthetic-private-path/);
+  assert.deepEqual(changes, [true, false]);
+});
+
 test("request snapshot APIs list, read and configure with the page nonce only", async (t) => {
   const id = "a".repeat(64);
   const calls = [];

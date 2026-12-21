@@ -118,6 +118,10 @@ for (const platform of ["mac", "windows"]) {
               { id: "vendor/model-test", owned_by: "nvidia", api: "openai-completions" }] };
         }, { invalidate: () => invalidations.push(gptOnly) }) };
         if (name === "../lib/auth-server") return { createAuthRouter: (options) => { authOptions = options; router = auth.createAuthRouter(options); return router; } };
+        if (name === "../lib/opencode-config") return { createOpenCodeConfig: (options) =>
+          nativeRequire(name).createOpenCodeConfig({ ...options, home: root, env: {}, fetchImpl: async () => Response.json({
+            nvidia: { id: "nvidia", api: "https://integrate.api.nvidia.com/v1", models: { "vendor/model-test": { id: "vendor/model-test", limit: { context: 200000 } } } }
+          }) }) };
         if (name === "../lib/claude-setup") return { ...setup, getClaudeConfigRoot: () => configRoot,
           createClaudeSetup: (options) => setup.createClaudeSetup({ ...options, env: {}, configRoot,
             platform: platform === "windows" ? "win32" : "darwin",
@@ -393,7 +397,19 @@ for (const platform of ["mac", "windows"]) {
     settings.permissions = { allow: ["Read"], deny: ["WebFetch"] };
     const settingsBeforeWebAccess = Buffer.from(JSON.stringify(settings, null, 2) + "\n");
     fs.writeFileSync(settingsFile, settingsBeforeWebAccess);
-    assert.doesNotMatch(await (await fetch(base + "/login")).text(), /web-access-enabled|web-access\/configure/);
+    const loginPage = await (await fetch(base + "/login")).text();
+    assert.match(loginPage, /id="opencode-web-access-enabled"/);
+    assert.doesNotMatch(loginPage, /id="web-access-enabled"|"\/api\/auth\/web-access\/configure"/);
+    const configureOpenCode = await fetch(base + "/api/auth/opencode/configure", { method: "POST", headers, body: "{}" });
+    assert.equal(configureOpenCode.status, 200);
+    const openCodePath = path.join(root, ".config", "opencode", "opencode.jsonc");
+    const openCodeModels = JSON.parse(fs.readFileSync(openCodePath, "utf8")).provider["claude-proxy"].models;
+    assert.deepEqual(Object.keys(openCodeModels), ["anthropic/claude-sonnet-test", "anthropic/openai/gpt-test", "anthropic/vendor/model-test"]);
+    assert.equal(openCodeModels["anthropic/vendor/model-test"].limit.context, 200000);
+    const openCodeResult = await fetch(base + "/v1/messages", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model: "anthropic/openai/gpt-test", max_tokens: 100, messages: [{ role: "user", content: "OpenCode fixture" }] }) });
+    assert.equal(openCodeResult.status, 200);
+    await openCodeResult.json();
     assert.equal(Object.hasOwn(state, "webAccess"), false);
     const obsolete = await fetch(base + "/api/auth/web-access/configure", { method: "POST", headers, body: '{"enabled":true}' });
     assert.equal(obsolete.status, 404);

@@ -15,6 +15,8 @@ const { createOnlineSummary, createSummarySettings, createConsultPeerModelSettin
 const { createSummaryModel, DEFAULT_PROMPT: DEFAULT_SUMMARY_PROMPT } = require("../lib/summary-model");
 const { defaultStore: credentialStore } = require("../lib/credential-store");
 const { createAuthRouter } = require("../lib/auth-server");
+const { createOpenCodeConfig } = require("../lib/opencode-config");
+const { createOpenCodeWebAccess } = require("../lib/opencode-web-access");
 const { createClaudeSetup, getClaudeConfigRoot } = require("../lib/claude-setup");
 const { createMacosService } = require("../lib/macos-service");
 const { truncateLargeServiceLogs } = require("../lib/service-logs");
@@ -715,6 +717,9 @@ const projectMemoryInstaller = createProjectMemoryInstaller({ configRoot: getCla
 const claudeLauncherInstaller = createClaudeLauncherInstaller({ store: credentialStore });
 const claudeSetup = createClaudeSetup({ store: credentialStore, getGptModels, launcherInstaller: claudeLauncherInstaller });
 const webAccess = createWebAccessBackend({ configRoot: getClaudeConfigRoot() });
+const openCode = createOpenCodeConfig({ port: PORT, webAccess: createOpenCodeWebAccess({ configRoot: getClaudeConfigRoot() }),
+  isPeerEnabled: () => onlineSummary.getStatus().consultPeer === true,
+  listModels: async () => (await getAvailableModels({ waitForRefresh: true })).data });
 // 缓存统计既写日志，也保留在内存里供本地页面的 Prompt Cache 标签查看。
 const cacheStats = createCacheStats();
 // 按天累计的节省统计落盘保留 7 天，供 Prompt Cache 标签判断摘要阈值。
@@ -728,6 +733,7 @@ function recordCacheUsage(requestId, message, usage) {
 const requestSnapshots = createRequestSnapshots({ onError: (error) => logWarn("snapshots", "Request snapshot write failed", { code: error.code || "error" }) });
 const authRouter = createAuthRouter({
   port: PORT,
+  openCode,
   cacheStats,
   savingsStats,
   requestSnapshots,
@@ -764,6 +770,7 @@ const authRouter = createAuthRouter({
     }
   },
   onCredentialsChanged: (provider, { preserveCatalog = false } = {}) => {
+    openCode.invalidateCatalog();
     if (provider === "nvidia") { getAvailableModels.invalidate(preserveCatalog ? undefined : provider); return; }
     getAvailableModels.invalidate();
     getGptModels.invalidate();

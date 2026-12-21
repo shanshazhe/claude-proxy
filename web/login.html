@@ -44,7 +44,7 @@
     textarea { width: 100%; min-height: 130px; resize: vertical; border: 1px solid #aab5c6; border-radius: 8px; padding: 12px; background: Canvas; color: CanvasText; font: 14px/1.5 ui-monospace, SFMono-Regular, Consolas, monospace; }
     .hint, .footnote { color: #526176; font-size: .92rem; }
     .summary { border-radius: 8px; background: #eef3fb; padding: 12px; overflow-wrap: anywhere; }
-    .tabs { display: flex; gap: 6px; border-bottom: 1px solid #dce2ec; margin-bottom: 4px; }
+    .tabs { display: flex; flex-wrap: wrap; gap: 6px; border-bottom: 1px solid #dce2ec; margin-bottom: 4px; }
     .tabs .tab { background: transparent; color: inherit; border-radius: 8px 8px 0 0; border-bottom: 3px solid transparent; }
     .tabs .tab[aria-selected="true"] { border-bottom-color: #2457c5; color: #2457c5; }
     [role="tabpanel"][hidden] { display: none; }
@@ -109,6 +109,7 @@
       <button id="tab-cache" class="tab" type="button" role="tab" aria-controls="panel-cache" aria-selected="false" tabindex="-1">Prompt Cache</button>
       <button id="tab-sessions" class="tab" type="button" role="tab" aria-controls="panel-sessions" aria-selected="false" tabindex="-1">Sessions</button>
       <button id="tab-consults" class="tab" type="button" role="tab" aria-controls="panel-consults" aria-selected="false" tabindex="-1">Consults</button>
+      <button id="tab-opencode" class="tab" type="button" role="tab" aria-controls="panel-opencode" aria-selected="false" tabindex="-1">OpenCode</button>
     </nav>
 
     <div id="panel-login" role="tabpanel" aria-labelledby="tab-login">
@@ -451,12 +452,37 @@
     </div>
     </div>
 
+    <div id="panel-opencode" role="tabpanel" aria-labelledby="tab-opencode" hidden>
+      <section class="card" aria-labelledby="opencode-heading">
+        <h2 id="opencode-heading">OpenCode</h2>
+        <p class="hint">Add the <code>claude-proxy</code> provider to your global OpenCode config. It uses the local proxy and does not change your default model or copy API keys. Configure again to refresh its model list.</p>
+        <p class="hint">Restart OpenCode and use <code>/models</code> to choose a Claude Proxy model. Remove Config removes only the unmodified provider added here.</p>
+        <p id="opencode-status" class="status" role="status" aria-live="polite">Loading OpenCode configuration…</p>
+        <div class="row">
+          <button id="opencode-configure" type="button" disabled>Configure OpenCode</button>
+          <button id="opencode-remove" class="secondary" type="button" disabled>Remove Config</button>
+        </div>
+      </section>
+      <section class="card" aria-labelledby="opencode-peer-heading">
+        <h2 id="opencode-peer-heading">Peer Consult MCP</h2>
+        <label><input id="opencode-peer-enabled" type="checkbox" disabled> Register Peer Consult in OpenCode</label>
+        <p id="opencode-peer-status" class="status" role="status" aria-live="polite">Loading Peer Consult configuration…</p>
+        <p class="hint">Restart OpenCode after changing registration. The gateway’s Peer Consult switch in Settings must also be on to make a call. This does not enable repository access or change your Claude configuration. Questions and any excerpts you send go to the configured peer provider.</p>
+      </section>
+      <section class="card" aria-labelledby="opencode-web-access-heading">
+        <h2 id="opencode-web-access-heading">Web Access MCP</h2>
+        <label><input id="opencode-web-access-enabled" type="checkbox" disabled> Register Web Access in OpenCode</label>
+        <p id="opencode-web-access-status" class="status" role="status" aria-live="polite">Loading Web Access configuration…</p>
+        <p class="hint">Uses the existing pi-web-access search settings. Search queries go to the configured search provider, and fetches contact the requested sites. Disabling this leaves your search settings and built-in WebSearch in place. Restart OpenCode after changing registration.</p>
+      </section>
+    </div>
+
     <p class="footnote">Local access only. Do not share device codes or API keys.</p>
   </main>
   <script nonce="__AUTH_NONCE__">
     "use strict";
 
-    const tabs = ["login", "settings", "cache", "sessions", "consults"].map((name) => ({ name, tab: document.getElementById("tab-" + name), panel: document.getElementById("panel-" + name) }));
+    const tabs = ["login", "settings", "cache", "sessions", "consults", "opencode"].map((name) => ({ name, tab: document.getElementById("tab-" + name), panel: document.getElementById("panel-" + name) }));
     function selectTab(selected, focus) {
       for (const { name, tab, panel } of tabs) {
         const on = name === selected;
@@ -469,6 +495,7 @@
       if (selected === "cache") refreshCacheStats();
       if (selected === "sessions") refreshSnapshots();
       if (selected === "consults") refreshConsults();
+      if (selected === "opencode") { refreshOpenCode(); refreshOpenCodePeer(); refreshOpenCodeWebAccess(); }
       scheduleConsultRefresh();
     }
     for (const [i, { name, tab }] of tabs.entries()) {
@@ -482,6 +509,108 @@
     let nonce = document.querySelector('meta[name="auth-nonce"]').content;
     const apiHeaders = { "X-Auth-Nonce": nonce, "Accept": "application/json" };
     const providers = ["chatgpt", "copilot"];
+
+    const openCodeConfigure = document.getElementById("opencode-configure");
+    const openCodeRemove = document.getElementById("opencode-remove");
+    const openCodeStatus = document.getElementById("opencode-status");
+    let openCodeSettings = { state: "unavailable" };
+    let openCodeBusy = false;
+    let openCodeStatusVersion = 0;
+    function renderOpenCode(message, kind) {
+      const { state, blockedBy } = openCodeSettings;
+      const installed = state === "installed";
+      const policyHint = blockedBy === "enabled_providers"
+        ? "OpenCode blocks this provider. Add claude-proxy to enabled_providers in your global OpenCode config, then reopen this tab."
+        : blockedBy === "disabled_providers"
+          ? "OpenCode blocks this provider. Remove claude-proxy from disabled_providers in your global OpenCode config, then reopen this tab."
+          : "";
+      openCodeConfigure.disabled = openCodeBusy || Boolean(policyHint) || (!installed && state !== "absent");
+      openCodeRemove.disabled = openCodeBusy || !installed;
+      const defaults = {
+        absent: "The proxy is not configured in OpenCode.",
+        installed: "Configured. Restart OpenCode and select a model with /models.",
+        conflict: "A provider with this ID already exists or was edited. No changes will be made.",
+        unavailable: "Unable to load OpenCode configuration. Check its global config and permissions."
+      };
+      const fallback = Object.hasOwn(defaults, state) ? defaults[state] : defaults.unavailable;
+      if (message && kind === "success" && policyHint) message += ` ${policyHint}`;
+      setMessage(openCodeStatus, message || (state === "conflict" ? fallback : policyHint || fallback),
+        kind || (installed && !policyHint ? "success" : ""));
+    }
+    async function readOpenCodeStatus() {
+      try { return await apiRequest("/api/auth/opencode"); }
+      catch (_) { return { state: "unavailable" }; }
+    }
+    async function refreshOpenCode() {
+      if (openCodeBusy) return;
+      const version = ++openCodeStatusVersion;
+      const status = await readOpenCodeStatus();
+      if (version !== openCodeStatusVersion) return;
+      openCodeSettings = status;
+      renderOpenCode();
+    }
+    async function changeOpenCode(remove) {
+      if (openCodeBusy || (remove ? openCodeRemove : openCodeConfigure).disabled) return;
+      openCodeBusy = true;
+      openCodeStatusVersion++;
+      renderOpenCode(remove ? "Removing OpenCode configuration…" : "Loading models and configuring OpenCode…", "pending");
+      try {
+        openCodeSettings = await apiRequest(`/api/auth/opencode/${remove ? "remove" : "configure"}`, { method: "POST", body: "{}", timeoutMs: 20000 });
+        openCodeBusy = false;
+        renderOpenCode(remove ? "Configuration removed. Restart OpenCode to apply the change." : undefined, "success");
+      } catch (error) {
+        openCodeSettings = await readOpenCodeStatus();
+        openCodeBusy = false;
+        renderOpenCode(error.name === "AbortError" ? "Unable to confirm the change. Check the current configuration before retrying." : error.message, "error");
+      }
+    }
+    openCodeConfigure.addEventListener("click", () => changeOpenCode(false));
+    openCodeRemove.addEventListener("click", () => changeOpenCode(true));
+
+    function bindOpenCodeMcp(id, route, label, server, needsGateway = false) {
+      const toggle = document.getElementById(`opencode-${id}-enabled`);
+      const element = document.getElementById(`opencode-${id}-status`);
+      const endpoint = `/api/auth/opencode/${route}`;
+      let busy = false;
+      let version = 0;
+      const read = () => apiRequest(endpoint).catch(() => ({ state: "unavailable" }));
+      function render({ state, gatewayEnabled }, error) {
+        toggle.checked = state === "installed" || state === "outdated";
+        toggle.disabled = busy || !["absent", "installed", "outdated"].includes(state);
+        const messages = {
+          absent: `${label} is not registered in OpenCode.`,
+          installed: "Registered in OpenCode.",
+          outdated: "Registration or the bundled server is outdated. Turn this off and back on to refresh it.",
+          conflict: `A ${server} entry already exists or was edited. Manage it in OpenCode’s config; it was left unchanged.`,
+          unavailable: "Unable to read OpenCode’s MCP configuration."
+        };
+        const hint = needsGateway && state === "installed" && !gatewayEnabled ? " Turn on Peer Consult in Settings before making a call." : "";
+        setMessage(element, error || (messages[state] || messages.unavailable) + hint, error ? "error" : "");
+      }
+      toggle.addEventListener("change", async () => {
+        if (busy || toggle.disabled) return;
+        busy = true;
+        version++;
+        toggle.disabled = true;
+        try {
+          const result = await apiRequest(`${endpoint}/configure`, { method: "POST", body: JSON.stringify({ enabled: toggle.checked }) });
+          busy = false;
+          render(result);
+        } catch (error) {
+          const status = await read();
+          busy = false;
+          render(status, error.message);
+        }
+      });
+      return async () => {
+        if (busy) return;
+        const current = ++version;
+        const status = await read();
+        if (current === version) render(status);
+      };
+    }
+    const refreshOpenCodePeer = bindOpenCodeMcp("peer", "peer-consult", "Peer Consult", "claude-proxy-consult-peer", true);
+    const refreshOpenCodeWebAccess = bindOpenCodeMcp("web-access", "web-access", "Web Access", "claude-proxy-web-access");
 
     function setMessage(element, message, kind) {
       element.textContent = message;
@@ -509,7 +638,7 @@
         });
         if (response.status === 202 && path === "/api/auth/macos/service/configure") return { ...(await response.json()), _httpStatus: 202 };
         if (!response.ok) {
-          if (path.endsWith("/configure") || path.endsWith("/coding-discipline/install")) {
+          if (path.endsWith("/configure") || path.endsWith("/coding-discipline/install") || path === "/api/auth/opencode/remove") {
             const failure = await response.json();
             const fields = Array.isArray(failure.fields) ? ` ${failure.fields.join(", ")}` : "";
             throw Object.assign(new Error(`${failure.error || "Unable to configure. Please try again."}${fields}`), { httpStatus: response.status });
@@ -1795,7 +1924,7 @@
     document.getElementById("snapshots-refresh").addEventListener("click", refreshSnapshots);
     document.getElementById("snapshots-clear").addEventListener("click", clearSnapshots);
 
-    for (const name of ["settings", "cache", "sessions", "consults"]) if (window.location.hash === "#" + name) selectTab(name);
+    for (const name of ["settings", "cache", "sessions", "consults", "opencode"]) if (window.location.hash === "#" + name) selectTab(name);
     refreshStatus();
   </script>
 </body>

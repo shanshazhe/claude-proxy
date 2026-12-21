@@ -70,6 +70,90 @@ function pageHarness(_unused, { status, configure, requestImpl, fastWait = false
   };
 }
 
+test("OpenCode tab exposes independent configure/remove actions, busy state and conflict protection", async () => {
+  const html = fs.readFileSync(path.join(__dirname, "../web/login.html"), "utf8");
+  assert.match(html, /id="tab-opencode"[^>]*aria-controls="panel-opencode"/);
+  assert.match(html, /id="opencode-configure"[^>]*disabled>Configure OpenCode/);
+  assert.match(html, /id="opencode-remove"[^>]*disabled>Remove Config/);
+  let state = "absent";
+  let finish;
+  const page = pageHarness(async () => [], { requestImpl: async (url, options) => {
+    const route = new URL(url).pathname;
+    if (options.method === "GET") return response(route === "/api/auth/opencode" ? { state } : {});
+    if (route.endsWith("/remove")) {
+      state = "conflict";
+      return response({ error: "Provider was edited and left unchanged." }, 409);
+    }
+    return new Promise((resolve) => { finish = () => { state = "installed"; resolve(response({ state, changed: true })); }; });
+  } });
+  assert.ok(!page.requests.some(({ url }) => url.endsWith("/opencode")));
+  page.element("tab-opencode").listeners.click();
+  assert.equal(page.element("panel-opencode").hidden, false);
+  await new Promise((resolve) => setImmediate(resolve));
+  const configure = page.element("opencode-configure");
+  const remove = page.element("opencode-remove");
+  assert.deepEqual([configure.disabled, remove.disabled], [false, true]);
+  const saving = configure.listeners.click();
+  assert.deepEqual([configure.disabled, remove.disabled], [true, true]);
+  await configure.listeners.click();
+  finish();
+  await saving;
+  assert.deepEqual([configure.disabled, remove.disabled], [false, false]);
+  assert.match(page.element("opencode-status").textContent, /Restart OpenCode/);
+  await remove.listeners.click();
+  assert.deepEqual([configure.disabled, remove.disabled], [true, true]);
+  assert.match(page.element("opencode-status").textContent, /left unchanged/);
+  const posts = page.requests.filter(({ options }) => options.method === "POST");
+  assert.deepEqual(posts.map(({ url, options }) => [new URL(url).pathname, options.body]), [
+    ["/api/auth/opencode/configure", "{}"], ["/api/auth/opencode/remove", "{}"]
+  ]);
+});
+
+test("OpenCode explains a blocked provider but still allows managed config removal", async () => {
+  const blockedBy = "disabled_providers";
+  const page = pageHarness(async () => [], { requestImpl: async (url, options) => {
+    if (url.endsWith("/opencode")) return response({ state: "installed", blockedBy });
+    if (options.method === "POST") return response({ state: "absent", blockedBy, changed: true });
+    return response({});
+  } });
+  await page.run("refreshOpenCode()");
+  const configure = page.element("opencode-configure");
+  const remove = page.element("opencode-remove");
+  assert.deepEqual([configure.disabled, remove.disabled], [true, false]);
+  assert.match(page.element("opencode-status").textContent, /disabled_providers/);
+  await remove.listeners.click();
+  assert.deepEqual([configure.disabled, remove.disabled], [true, true]);
+  assert.match(page.element("opencode-status").textContent, /removed.*disabled_providers/i);
+});
+
+test("OpenCode Web Access switch changes only its own MCP registration and restores failed changes", async () => {
+  const endpoint = "/api/auth/opencode/web-access";
+  let installed = false;
+  const page = pageHarness(async () => [], { requestImpl: async (url, options) => {
+    const route = new URL(url).pathname;
+    if (route === "/api/auth/opencode/peer-consult") return response({ state: "installed", gatewayEnabled: false });
+    if (route === endpoint) return response({ state: installed ? "installed" : "absent" });
+    if (route !== endpoint + "/configure") return response({});
+    if (!JSON.parse(options.body).enabled) return response({ error: "Entry was left unchanged." }, 409);
+    installed = true;
+    return response({ state: "installed", changed: true });
+  } });
+  await page.run("Promise.all([refreshOpenCodePeer(), refreshOpenCodeWebAccess()])");
+  const toggle = page.element("opencode-web-access-enabled");
+  const peer = page.element("opencode-peer-enabled");
+  assert.deepEqual([toggle.disabled, toggle.checked, peer.checked], [false, false, true]);
+  toggle.checked = true;
+  await toggle.listeners.change();
+  assert.equal(toggle.checked, true);
+  toggle.checked = false;
+  await toggle.listeners.change();
+  assert.equal(toggle.checked, true);
+  assert.match(page.element("opencode-web-access-status").textContent, /left unchanged/);
+  assert.match(page.element("opencode-peer-status").textContent, /Turn on Peer Consult/);
+  assert.deepEqual(page.requests.filter(({ options }) => options.method === "POST").map(({ url, options }) => [new URL(url).pathname, JSON.parse(options.body)]),
+    [[endpoint + "/configure", { enabled: true }], [endpoint + "/configure", { enabled: false }]]);
+});
+
 test("Login and Settings tabs toggle their panels", () => {
   const page = pageHarness(null);
   page.element("tab-settings").listeners.click();

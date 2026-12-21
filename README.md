@@ -421,6 +421,21 @@ Status reports installed when the target `SKILL.md` matches the bundle; the butt
 
 **Open a new Claude session after installation.** The skill asks the model to load it before any code change; you can also invoke `/coding-discipline` explicitly. Skill use remains model-driven guidance, not hook enforcement.
 
+## Using OpenCode
+
+<!-- Non-minimal change (consent obtained): the user approved porting the OpenCode features to claude-proxy main. -->
+
+Open `http://localhost:8082/login#opencode` and click **Configure OpenCode**, then restart OpenCode and pick a **Claude Proxy** model from `/models`. An explicit model is also available as, for example, `opencode run -m claude-proxy/anthropic/openai/<model-id> "Your question"`. The provider uses the local Anthropic endpoint and the proxy's own model IDs. It does not change the default model or copy API keys. Click **Configure OpenCode** again to refresh the saved catalog after upstream or credential changes. If credentials change during discovery, the pending save is rejected; retry once the change is complete.
+
+The snapshot uses declared image-input capability and model limits. If a routed NVIDIA model has no context limit in the gateway catalog, Configure may look it up by exact NVIDIA model ID in the public `models.dev` catalog without sending any credentials or model IDs. This is a client-side estimate, not a measured hosted limit. If the public lookup fails, an NVIDIA model still in the current gateway catalog keeps its last saved context from the managed config. Without a saved value or a valid catalog match, the fallback is 32,000 context tokens; the default output limit is 4,096 tokens when not supplied by the gateway.
+
+Configure and **Remove Config** edit only `provider.claude-proxy` in the global OpenCode config (`$XDG_CONFIG_HOME/opencode/` or `~/.config/opencode/`), preserving unrelated settings and JSONC comments. Successful edits keep the five newest private Claude Proxy backups in that directory; other backup files are left alone. They do not replace manually edited entries or Claude NVIDIA Toolkit registrations. The two proxies normally listen on the same port; use the intended proxy, not both on port 8082 at once.
+
+- **Peer Consult MCP** registers `mcp.claude-proxy-consult-peer`. The gateway's Peer Consult switch in Settings must also be on to make calls. OpenCode registration does not change Claude registration or enable repository access.
+- **Web Access MCP** registers `mcp.claude-proxy-web-access`, using the separately verified `pi-web-access` stdio bundle and the same `<CLI config directory>/pi-web-access/web-search.json`. It offers search, fetch, cached search content, and source checks. Node.js 22+ is required. It does not replace built-in WebSearch or change Claude configuration. Turning it off keeps the deployment and search settings.
+
+MCP registrations are independent of model configuration and each other. After toggling an MCP server, restart OpenCode.
+
 ## Web Access
 
 NVIDIA and Copilot Claude models use built-in `WebSearch` without enabling anything on the local page. On the first local search, the proxy verifies and imports the bundled [pi-web-access](https://github.com/nicobailon/pi-web-access) search module in process. It does not copy files, register MCP tools, or issue a search at startup. The configured search provider, not NVIDIA or Copilot, receives the query, and each search returns at most 15 de-duplicated results. GPT native search and built-in `WebFetch` are unchanged.
