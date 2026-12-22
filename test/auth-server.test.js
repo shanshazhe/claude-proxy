@@ -324,7 +324,9 @@ test("Z.ai keys are saved per endpoint after a format check, never returned, and
   const changes = [];
   const { api, page, store } = await fixture(t, { env: {}, onCredentialsChanged: (provider) => changes.push(provider),
     fetchImpl: () => assert.fail("Z.ai keys are not validated online") });
-  for (const provider of ["zai", "zai-coding-cn"]) assert.ok(page.text.includes(`id="${provider}-api-key" type="password"`));
+  assert.match(page.text, /<select id="provider-key-provider" disabled>/);
+  assert.match(page.text, /id="provider-key-input" type="password"/);
+  assert.match(page.text, /id="provider-key-model-field" hidden/);
   const route = "/api/auth/provider-key/configure";
   const post = (body, headers) => api(route, { method: "POST", body: JSON.stringify(body), headers });
   const secret = "fixture-zai.global-key";
@@ -350,8 +352,7 @@ test("Z.ai keys are saved per endpoint after a format check, never returned, and
 
 test("the DeepSeek key uses the same provider-key route and honors DEEPSEEK_API_KEY", async (t) => {
   const changes = [];
-  const { api, page, store } = await fixture(t, { env: {}, onCredentialsChanged: (provider) => changes.push(provider) });
-  assert.ok(page.text.includes('id="deepseek-api-key" type="password"'));
+  const { api, store } = await fixture(t, { env: {}, onCredentialsChanged: (provider) => changes.push(provider) });
   const post = (body) => api("/api/auth/provider-key/configure", { method: "POST", body: JSON.stringify(body) });
   assert.equal((await post({ provider: "deepseek", apiKey: "sk-fixture-deepseek-1234" })).status, 200);
   const status = await api("/api/auth/status");
@@ -369,8 +370,7 @@ test("the DeepSeek key uses the same provider-key route and honors DEEPSEEK_API_
 });
 
 test("Kimi and Moonshot keys are saved per provider; the Moonshot environment keys are separate", async (t) => {
-  const { api, page, store } = await fixture(t, { env: { MOONSHOT_CN_API_KEY: "sk-fixture-cn-env" } });
-  for (const provider of ["kimi-coding", "moonshotai", "moonshotai-cn"]) assert.ok(page.text.includes(`id="${provider}-api-key" type="password"`));
+  const { api, store } = await fixture(t, { env: { MOONSHOT_CN_API_KEY: "sk-fixture-cn-env" } });
   const post = (body) => api("/api/auth/provider-key/configure", { method: "POST", body: JSON.stringify(body) });
   assert.equal((await post({ provider: "kimi-coding", apiKey: "sk-fixture-kimi-1111" })).status, 200);
   assert.equal((await post({ provider: "moonshotai", apiKey: "sk-fixture-moon-2222" })).status, 200);
@@ -924,9 +924,8 @@ test("logout removes only the stored ChatGPT or Copilot credentials and refreshe
   assert.deepEqual(changes, ["openai-codex", "github-copilot"]);
 });
 
-test("MiniMax keys use the provider-key route; MINIMAX_CN_API_KEY locks only the CN card", async (t) => {
-  const { api, page, store } = await fixture(t, { env: { MINIMAX_CN_API_KEY: "sk-fixture-mm-cn-env" } });
-  for (const provider of ["minimax", "minimax-cn"]) assert.ok(page.text.includes(`id="${provider}-api-key" type="password"`));
+test("MiniMax keys use the provider-key route; MINIMAX_CN_API_KEY locks only the CN provider", async (t) => {
+  const { api, store } = await fixture(t, { env: { MINIMAX_CN_API_KEY: "sk-fixture-mm-cn-env" } });
   const post = (body) => api("/api/auth/provider-key/configure", { method: "POST", body: JSON.stringify(body) });
   assert.equal((await post({ provider: "minimax", apiKey: "sk-fixture-mm-3333" })).status, 200);
   assert.equal((await post({ provider: "minimax-cn", apiKey: "sk-fixture-mm-cn" })).status, 409);
@@ -939,8 +938,7 @@ test("MiniMax keys use the provider-key route; MINIMAX_CN_API_KEY locks only the
 test("OpenRouter keys can be saved and cleared unless an environment key takes precedence", async (t) => {
   const env = {};
   const changes = [];
-  const { api, page, store } = await fixture(t, { env, onCredentialsChanged: (provider) => changes.push(provider) });
-  assert.ok(page.text.includes('id="openrouter-api-key" type="password"'));
+  const { api, store } = await fixture(t, { env, onCredentialsChanged: (provider) => changes.push(provider) });
   const post = (body) => api("/api/auth/provider-key/configure", { method: "POST", body: JSON.stringify({ provider: "openrouter", ...body }) });
   const state = async () => JSON.parse((await api("/api/auth/status")).text).openrouter;
   const key = "sk-or-fixture-1234";
@@ -958,6 +956,36 @@ test("OpenRouter keys can be saved and cleared unless an environment key takes p
   assert.deepEqual(await state(), { configured: false, environmentOverride: false, suffix: "" });
   assert.equal(store.readAuth().openrouter, undefined);
   assert.deepEqual(changes, ["openrouter", "openrouter"]);
+});
+
+test("Ark accepts model-only settings with an environment key and never persists or returns the key", async (t) => {
+  const provider = "volcengine-ark";
+  const env = {};
+  const changes = [];
+  const { api, store } = await fixture(t, { env, onCredentialsChanged: (id) => changes.push(id),
+    fetchImpl: () => assert.fail("Ark settings do not call the upstream") });
+  const post = (body) => api("/api/auth/provider-key/configure", { method: "POST", body: JSON.stringify({ provider, ...body }) });
+  assert.equal((await post({ modelId: "ep-fixture" })).status, 400);
+  assert.equal((await post({ apiKey: "fixture-new-ark-key", extra: true })).status, 400);
+  assert.equal(fs.existsSync(store.authFile), false);
+
+  env.ARK_API_KEY = "fixture-ark-env-secret";
+  assert.equal((await post({ apiKey: "fixture-new-ark-key" })).status, 409);
+  assert.equal((await post({ modelId: "https://wrong.example/model" })).status, 400);
+  const empty = await post({ modelId: "" });
+  assert.equal(empty.status, 200);
+  assert.deepEqual(JSON.parse(empty.text), { success: true, changed: false });
+  assert.equal(fs.existsSync(store.authFile), false);
+
+  assert.equal((await post({ modelId: " ep-fixture " })).status, 200);
+  assert.deepEqual(store.readAuth()[provider], { type: "api_key", modelId: "ep-fixture" });
+  const status = await api("/api/auth/status");
+  assert.deepEqual(JSON.parse(status.text)[provider], { configured: true, environmentOverride: true, modelId: "ep-fixture", saved: true });
+  assert.ok(!status.text.includes(env.ARK_API_KEY));
+
+  assert.equal((await post({ modelId: "" })).status, 200);
+  assert.equal(store.readAuth()[provider], undefined);
+  assert.deepEqual(changes, [provider, provider]);
 });
 
 test("Peer Consult toggle, model and consultation APIs require the page guards and accept only their bodies", async (t) => {

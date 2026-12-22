@@ -293,77 +293,126 @@ test("Prompt Cache tab loads stats and renders rows as text", async () => {
   assert.equal(page.element("cache-recent").children[0].children[2].textContent, "abc");
 });
 
-test("Z.ai cards save and remove each endpoint's key independently", async () => {
-  const saved = { "zai": { configured: false, environmentOverride: false, suffix: "" },
-    "zai-coding-cn": { configured: false, environmentOverride: true, suffix: "" } };
-  const page = pageHarness(null, { status: () => ({ ...saved }),
-    configure: (url, options) => {
-      assert.ok(url.endsWith("/provider-key/configure"));
-      const body = JSON.parse(options.body);
-      saved[body.provider] = body.remove ? { configured: false, environmentOverride: false, suffix: "" }
-        : { configured: true, environmentOverride: false, suffix: body.apiKey.slice(-4) };
-      return response({ success: true, changed: true });
-    } });
-  await page.refresh();
-  const postBodies = () => page.requests.filter((call) => call.options.method === "POST").map((call) => JSON.parse(call.options.body));
-  assert.equal(page.element("zai-status").textContent, "No Z.ai key is saved.");
-  assert.equal(page.element("zai-coding-cn-status").textContent, "ZAI_CODING_CN_API_KEY is set in the proxy environment and takes precedence.");
-  assert.equal(page.element("zai-coding-cn-api-key").disabled, true);
-
-  page.element("zai-api-key").value = " fixture-zai-page ";
-  await page.element("zai-save").listeners.click();
-  assert.deepEqual(postBodies(), [{ provider: "zai", apiKey: "fixture-zai-page" }]);
-  assert.equal(page.element("zai-api-key").value, "");
-  assert.equal(page.element("zai-status").textContent, "Z.ai is configured (saved key ••••page).");
-  assert.doesNotMatch(page.element("zai-result").textContent, /fixture-zai/);
-
-  await page.element("zai-remove").listeners.click();
-  assert.deepEqual(postBodies().at(-1), { provider: "zai", remove: true });
-  assert.equal(page.element("zai-status").textContent, "No Z.ai key is saved.");
-
-  // The DeepSeek card uses the same script with its own provider name.
-  assert.equal(page.element("deepseek-status").textContent, "DeepSeek status is unavailable.");
-  saved.deepseek = { configured: false, environmentOverride: false, suffix: "" };
-  await page.refresh();
-  page.element("deepseek-api-key").value = "sk-fixture-ds-page";
-  await page.element("deepseek-save").listeners.click();
-  assert.deepEqual(postBodies().at(-1), { provider: "deepseek", apiKey: "sk-fixture-ds-page" });
-  assert.equal(page.element("deepseek-status").textContent, "DeepSeek is configured (saved key ••••page).");
-
-  // Kimi and Moonshot cards share the script too; each reports its own environment variable.
-  saved["moonshotai-cn"] = { configured: true, environmentOverride: true, suffix: "" };
-  saved["kimi-coding"] = { configured: false, environmentOverride: false, suffix: "" };
-  await page.refresh();
-  assert.equal(page.element("moonshotai-cn-status").textContent, "MOONSHOT_CN_API_KEY is set in the proxy environment and takes precedence.");
-  page.element("kimi-coding-api-key").value = "sk-fixture-kimi-page";
-  await page.element("kimi-coding-save").listeners.click();
-  assert.deepEqual(postBodies().at(-1), { provider: "kimi-coding", apiKey: "sk-fixture-kimi-page" });
-  assert.equal(page.element("kimi-coding-status").textContent, "Kimi For Coding is configured (saved key ••••page).");
-});
-
-test("the OpenRouter card saves and clears a key and reports an environment override", async () => {
-  let openrouter = { configured: true, environmentOverride: true, suffix: "" };
+test("the provider dropdown isolates keys and disables edits for environment overrides", async () => {
+  const unconfigured = { configured: false, environmentOverride: false, suffix: "" };
+  const saved = { zai: unconfigured, "zai-coding-cn": { ...unconfigured, configured: true, environmentOverride: true }, openrouter: unconfigured };
   const posts = [];
-  const page = pageHarness(null, { status: () => ({ openrouter }), configure: (url, options) => {
+  const page = pageHarness(null, { status: () => saved, configure: (url, options) => {
     assert.ok(url.endsWith("/provider-key/configure"));
     const body = JSON.parse(options.body);
     posts.push(body);
-    openrouter = { configured: !body.remove, environmentOverride: false, suffix: body.apiKey?.slice(-4) ?? "" };
+    saved[body.provider] = body.remove ? unconfigured : { ...unconfigured, configured: true, suffix: body.apiKey.slice(-4) };
     return response({ success: true, changed: true });
   } });
+  const select = page.element("provider-key-provider");
+  const input = page.element("provider-key-input");
+  const status = page.element("provider-key-status");
+  const clear = page.element("provider-key-clear");
+  const choose = (provider) => { select.value = provider; select.listeners.change(); };
+  const submit = () => page.element("provider-key-form").listeners.submit({ preventDefault() {} });
   await page.refresh();
-  assert.match(page.element("openrouter-status").textContent, /OPENROUTER_API_KEY is set/);
-  assert.equal(page.element("openrouter-api-key").disabled, true);
+  assert.deepEqual(select.children.map(({ value }) => value), ["zai", "zai-coding-cn", "deepseek", "kimi-coding", "moonshotai", "moonshotai-cn", "minimax", "minimax-cn", "openrouter", "volcengine-ark"]);
+  input.value = " fixture-zai-key ";
+  await submit();
+  assert.equal(input.value, "");
+  assert.equal(status.textContent, "Z.ai is configured (saved key ••••-key).");
+  input.value = "do-not-send-to-another-provider";
+  choose("zai-coding-cn");
+  assert.equal(input.value, "");
+  assert.equal(input.disabled, true);
+  assert.equal(clear.disabled, true);
+  assert.match(status.textContent, /ZAI_CODING_CN_API_KEY is set/);
+  await submit();
+  choose("openrouter");
+  assert.equal(input.disabled, false);
+  input.value = "sk-or-fixture-page";
+  await submit();
+  assert.equal(status.textContent, "OpenRouter is configured (saved key ••••page).");
+  await clear.listeners.click();
+  assert.equal(status.textContent, "No OpenRouter key is saved.");
+  choose("zai");
+  assert.match(status.textContent, /Z\.ai is configured/);
+  assert.deepEqual(posts, [{ provider: "zai", apiKey: "fixture-zai-key" },
+    { provider: "openrouter", apiKey: "sk-or-fixture-page" }, { provider: "openrouter", remove: true }]);
+});
 
-  openrouter = { configured: false, environmentOverride: false, suffix: "" };
+test("a failed provider status refresh disables saving without discarding a key draft", async () => {
+  let fail = false;
+  let environmentOverride = false;
+  const page = pageHarness(null, { status: () => {
+    if (fail) throw new Error("fixture offline");
+    return { zai: { configured: environmentOverride, environmentOverride, suffix: "" } };
+  } });
+  const input = page.element("provider-key-input");
+  const save = page.element("provider-key-save");
   await page.refresh();
-  page.element("openrouter-api-key").value = " sk-or-fixture-page ";
-  await page.element("openrouter-save").listeners.click();
-  assert.equal(page.element("openrouter-api-key").value, "");
-  assert.equal(page.element("openrouter-status").textContent, "OpenRouter is configured (saved key ••••page).");
-  await page.element("openrouter-remove").listeners.click();
-  assert.equal(page.element("openrouter-status").textContent, "No OpenRouter key is saved.");
-  assert.deepEqual(posts, [{ provider: "openrouter", apiKey: "sk-or-fixture-page" }, { provider: "openrouter", remove: true }]);
+  input.value = "fixture-unsaved-key";
+  fail = true;
+  await page.refresh();
+  assert.equal(input.value, "fixture-unsaved-key");
+  assert.equal(save.disabled, true);
+  await page.element("provider-key-form").listeners.submit({ preventDefault() {} });
+  assert.equal(page.requests.some(({ options }) => options.method === "POST"), false);
+  fail = false;
+  await page.refresh();
+  assert.equal(input.value, "fixture-unsaved-key");
+  assert.equal(save.disabled, false);
+  environmentOverride = true;
+  await page.refresh();
+  assert.equal(input.value, "");
+  assert.equal(save.disabled, true);
+  environmentOverride = false;
+  await page.refresh();
+  for (const hide of [() => { page.document.hidden = true; page.document.listeners.visibilitychange(); },
+    () => page.window.listeners.pagehide()]) {
+    input.value = "fixture-unsaved-key";
+    hide();
+    assert.equal(input.value, "");
+  }
+});
+
+test("Ark's optional ID appears only for Ark and remains editable with an environment key", async () => {
+  const ark = "volcengine-ark";
+  let arkStatus = { configured: true, environmentOverride: true, modelId: "ep-old", saved: true };
+  const posts = [];
+  const page = pageHarness(null, { status: () => ({ [ark]: arkStatus }), configure: (url, options) => {
+    assert.ok(url.endsWith("/provider-key/configure"));
+    const body = JSON.parse(options.body);
+    posts.push(body);
+    const changed = Boolean(body.remove || body.apiKey || body.modelId !== arkStatus.modelId);
+    arkStatus = { ...arkStatus, modelId: body.modelId || "", saved: Boolean(body.modelId || body.apiKey) };
+    return response({ success: true, changed });
+  } });
+  const select = page.element("provider-key-provider");
+  const field = page.element("provider-key-model-field");
+  const model = page.element("volcengine-ark-model-id");
+  const input = page.element("provider-key-input");
+  const clear = page.element("provider-key-clear");
+  const choose = (provider) => { select.value = provider; select.listeners.change(); };
+  const submit = () => page.element("provider-key-form").listeners.submit({ preventDefault() {} });
+  await page.refresh();
+  assert.equal(field.hidden, true);
+  choose(ark);
+  assert.deepEqual([field.hidden, model.disabled, input.disabled, model.value], [false, false, true, "ep-old"]);
+  model.value = " ep-new ";
+  await page.refresh();
+  assert.equal(model.value, " ep-new ");
+  await submit();
+  choose("openrouter");
+  assert.deepEqual([field.hidden, model.disabled, model.value], [true, true, ""]);
+  choose(ark);
+  assert.equal(model.value, "ep-new");
+  await clear.listeners.click();
+  assert.equal(model.value, "");
+  assert.equal(clear.disabled, true);
+  await submit();
+  assert.equal(page.element("provider-key-result").textContent, "No Ark settings changed.");
+  arkStatus = { configured: false, environmentOverride: false, modelId: "", saved: false };
+  await page.refresh();
+  input.value = "fixture-ark-only-key";
+  await submit();
+  assert.deepEqual(posts, [{ provider: ark, modelId: "ep-new" }, { provider: ark, remove: true },
+    { provider: ark, modelId: "" }, { provider: ark, apiKey: "fixture-ark-only-key", modelId: "" }]);
 });
 
 test("NVIDIA card keeps one key: saving replaces it and remove clears it", async () => {

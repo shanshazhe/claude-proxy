@@ -152,14 +152,14 @@ This path uses Pi's NVIDIA Chat Completions provider. Tool and image support var
 
 ### Z.ai Coding Plan API keys
 
-Z.ai has two Coding Plan endpoints, taken from Pi's bundled providers. Their keys are not interchangeable, so each has its own card on the **Login** tab:
+Z.ai has two Coding Plan endpoints, taken from Pi's bundled providers. Their keys are not interchangeable. On the **Login** tab, select the matching endpoint in the **Additional Provider API Keys** dropdown:
 
-| Card | Provider | Endpoint | Environment override |
+| Dropdown option | Provider | Endpoint | Environment override |
 | --- | --- | --- | --- |
 | **Z.ai (global)** | `zai` | `https://api.z.ai/api/coding/paas/v4` | `ZAI_API_KEY` |
 | **Z.ai Coding CN** | `zai-coding-cn` | `https://open.bigmodel.cn/api/coding/paas/v4` | `ZAI_CODING_CN_API_KEY` |
 
-Paste the key and click **Save API key**. Each endpoint keeps one key: saving replaces it, and **Clear** (next to **Save API key**, shown once a key is saved) deletes it. The page checks only the key format; the first model request verifies the key with Z.ai. The page shows only the last four characters. When an environment override is set, that card becomes read-only.
+Paste the key and click **Save API key**. Each endpoint keeps one key: saving replaces it, and **Clear saved key** deletes it. The page checks only the key format; the first model request verifies the key with Z.ai. The page shows only the last four characters. When an environment override is set, key controls for that endpoint are read-only.
 
 Once a key exists, the gateway adds that endpoint's models from Pi's bundled catalog to `/v1/models`; there is no upstream model list call. Both endpoints share model names, so IDs carry the provider, for example `anthropic/zai/glm-5.3` and `anthropic/zai-coding-cn/glm-5.3`; the vendor name (`glm-5.3`) is what is sent upstream.
 
@@ -169,7 +169,7 @@ Once a key exists, the gateway adds that endpoint's models from Pi's bundled cat
 
 ### DeepSeek API key
 
-DeepSeek uses Pi's `deepseek` provider (`https://api.deepseek.com`, models `deepseek-flash` and `deepseek-v4-pro`). It works like the Z.ai cards above and shares their code: one key on the **DeepSeek** card of the **Login** tab, a format check only (the first model request verifies it), `DEEPSEEK_API_KEY` as the environment override, models from Pi's bundled catalog shown as `anthropic/deepseek/deepseek-v4-pro`, local token estimates and Web Access search, and no retry on upstream errors.
+DeepSeek uses Pi's `deepseek` provider (`https://api.deepseek.com`, models `deepseek-flash` and `deepseek-v4-pro`). Select **DeepSeek** in the same dropdown: one key, a format check only (the first model request verifies it), `DEEPSEEK_API_KEY` as the environment override, models from Pi's bundled catalog shown as `anthropic/deepseek/deepseek-v4-pro`, local token estimates and Web Access search, and no retry on upstream errors.
 
 **Caching.** DeepSeek also caches matching prompt prefixes automatically; the gateway sends no cache key, retention field, or `cache_control`, even with `PI_CACHE_RETENTION=long`. Cache hits come from DeepSeek's `usage.prompt_cache_hit_tokens`, are returned as `cache_read_input_tokens`, logged as `Prompt cache usage`, and shown on the **Prompt Cache** tab.
 
@@ -179,9 +179,9 @@ DeepSeek uses Pi's `deepseek` provider (`https://api.deepseek.com`, models `deep
 
 ### Kimi For Coding and Moonshot AI API keys
 
-Three more cards on the **Login** tab use the same shared code as Z.ai and DeepSeek (one key each, format check only, local token estimates, Web Access search, no retry on upstream errors). Only API keys are supported; Kimi Code sign-in (OAuth) is not.
+These dropdown options use the same behavior as Z.ai and DeepSeek (one key each, format check only, local token estimates, Web Access search, no retry on upstream errors). Only API keys are supported; Kimi Code sign-in (OAuth) is not.
 
-| Card | Provider | Endpoint | Environment override | Models (from Pi) |
+| Dropdown option | Provider | Endpoint | Environment override | Models (from Pi) |
 | --- | --- | --- | --- | --- |
 | **Kimi For Coding** | `kimi-coding` | `https://api.kimi.com/coding/v1` | `KIMI_API_KEY` | `k3`, `k3.1-pro`, `kimi-for-coding`, ... |
 | **Moonshot AI (global)** | `moonshotai` | `https://api.moonshot.ai/v1` | `MOONSHOT_API_KEY` | `kimi-k2.6`, `kimi-k3`, `kimi-k3.1-pro`, ... |
@@ -195,9 +195,9 @@ Pi uses `MOONSHOT_API_KEY` for both Moonshot endpoints. Their keys are not inter
 
 ### MiniMax API keys
 
-MiniMax uses Pi's `minimax` and `minimax-cn` providers. Unlike the providers above, it speaks **Anthropic Messages**, so it goes through the same shared API-key code but is never sent down the Copilot Claude path. Each endpoint has its own card on the **Login** tab:
+MiniMax uses Pi's `minimax` and `minimax-cn` providers. Unlike the providers above, it speaks **Anthropic Messages**, so it goes through the same shared API-key code but is never sent down the Copilot Claude path. Choose the matching endpoint in the **Additional Provider API Keys** dropdown:
 
-| Card | Provider | Endpoint | Environment override |
+| Dropdown option | Provider | Endpoint | Environment override |
 | --- | --- | --- | --- |
 | **MiniMax (global)** | `minimax` | `https://api.minimax.io/anthropic` | `MINIMAX_API_KEY` |
 | **MiniMax CN** | `minimax-cn` | `https://api.minimaxi.com/anthropic` | `MINIMAX_CN_API_KEY` |
@@ -212,7 +212,7 @@ Models come from Pi's bundled catalog: `MiniMax-M2.7`, `MiniMax-M2.7-highspeed`,
 
 <!-- OpenRouter integration: non-minimal change (consent obtained in the user's implementation request). -->
 
-Save an OpenRouter API key from the **OpenRouter** card on the local `/login` page, or set `OPENROUTER_API_KEY` in the proxy process environment. The environment value takes precedence and is never persisted. Browser sign-in (OAuth) is not supported for OpenRouter.
+Select **OpenRouter** in **Additional Provider API Keys** on the local `/login` page and save a key, or set `OPENROUTER_API_KEY` in the proxy process environment. The environment value takes precedence and is never persisted. Browser sign-in (OAuth) is not supported for OpenRouter.
 
 Once a key is configured, `/v1/models` lists OpenRouter chat models from Pi's bundled catalog. For example, select `anthropic/openrouter/anthropic/claude-haiku-5.5` in Claude Code to use OpenRouter instead of Copilot. The gateway uses the upstream protocol defined by Pi (Chat Completions or Anthropic Messages). The catalog is not filtered by account: a listed model may be unavailable to your key.
 
@@ -220,7 +220,7 @@ Once a key is configured, `/v1/models` lists OpenRouter chat models from Pi's bu
 
 <!-- Non-minimal change (consent obtained): the user asked to merge the previously implemented Ark catalog integration into claude-proxy. -->
 
-Save an Ark key in **Volcengine Ark (China)** on the local `/login` page, or set `ARK_API_KEY` in the proxy environment. An environment key takes precedence and is never saved. The optional field adds one unlisted model ID or `ep-…` inference endpoint; leaving it blank removes just that extra ID. Clearing saved settings removes the local key and ID, not the environment key.
+Select **Volcengine Ark (China)** in **Additional Provider API Keys** on the local `/login` page and save a key, or set `ARK_API_KEY` in the proxy environment. An environment key takes precedence and is never saved. The optional field adds one unlisted model ID or `ep-…` inference endpoint; leaving it blank removes just that extra ID. Clearing saved settings removes the local key and ID, not the environment key.
 
 The gateway automatically lists visible text-generation models from the [Beijing Models API](https://docs.volcengine.com/docs/ark/models-api?lang=zh). A listed model may still require activation or permission. Select it with `/model`, or use `anthropic/volcengine-ark/<model-or-endpoint-id>` directly. Discovery is cached by key and does not gate inference. Requests use the fixed Beijing Chat Completions endpoint and support text input and streaming. Unknown tool support is not advertised to OpenCode. Ark is not included in GPT-only startup discovery or background-model selection.
 
