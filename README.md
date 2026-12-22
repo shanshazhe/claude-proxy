@@ -216,6 +216,16 @@ Save an OpenRouter API key from the **OpenRouter** card on the local `/login` pa
 
 Once a key is configured, `/v1/models` lists OpenRouter chat models from Pi's bundled catalog. For example, select `anthropic/openrouter/anthropic/claude-haiku-5.5` in Claude Code to use OpenRouter instead of Copilot. The gateway uses the upstream protocol defined by Pi (Chat Completions or Anthropic Messages). The catalog is not filtered by account: a listed model may be unavailable to your key.
 
+### Volcengine Ark (China) API key
+
+<!-- Non-minimal change (consent obtained): the user asked to merge the previously implemented Ark catalog integration into claude-proxy. -->
+
+Save an Ark key in **Volcengine Ark (China)** on the local `/login` page, or set `ARK_API_KEY` in the proxy environment. An environment key takes precedence and is never saved. The optional field adds one unlisted model ID or `ep-…` inference endpoint; leaving it blank removes just that extra ID. Clearing saved settings removes the local key and ID, not the environment key.
+
+The gateway automatically lists visible text-generation models from the [Beijing Models API](https://docs.volcengine.com/docs/ark/models-api?lang=zh). A listed model may still require activation or permission. Select it with `/model`, or use `anthropic/volcengine-ark/<model-or-endpoint-id>` directly. Discovery is cached by key and does not gate inference. Requests use the fixed Beijing Chat Completions endpoint and support text input and streaming. Unknown tool support is not advertised to OpenCode. Ark is not included in GPT-only startup discovery or background-model selection.
+
+If Ark discovery fails, the regular model list still includes other providers and any saved manual Ark ID. A strict Pi/OpenCode refresh keeps the previous managed lists and reports the Ark error. A manual refresh queued behind a startup refresh fetches a fresh catalog rather than reusing the startup result.
+
 ### Credential storage and import
 
 The default store is:
@@ -511,7 +521,7 @@ Main endpoints:
 | `GET /api/auth/status` | Nonce-protected credential / CLI / Statusline / Online Summary / service / Project Code Memory status; never returns tokens |
 | `GET /api/auth/cache-stats` | Nonce-protected in-memory prompt cache statistics (per-model totals and recent requests) for the **Prompt Cache** tab; no request content |
 | `GET /api/auth/savings-stats` | Nonce-protected per-day totals for the last 7 local days (requests, input/cache tokens, new summaries, packed results, avoided bytes, superseded Read bytes) for the **Prompt Cache** tab; numbers only |
-| `POST /api/auth/provider-key/configure` | Nonce-protected API key update for Z.ai, DeepSeek, Kimi, Moonshot and MiniMax: `{ "provider": "zai", "zai-coding-cn", "deepseek", "kimi-coding", "moonshotai" or "moonshotai-cn", "apiKey": "..." }` or `{ "provider": ..., "remove": true }` |
+| `POST /api/auth/provider-key/configure` | Nonce-protected API key update for Z.ai, DeepSeek, Kimi, Moonshot, MiniMax, OpenRouter and Volcengine Ark. Save with `{ "provider": "<provider-id>", "apiKey": "..." }`, or clear saved settings with `{ "provider": "<provider-id>", "remove": true }`. For `volcengine-ark`, optionally include `modelId` when saving a key, or send `{ "provider": "volcengine-ark", "modelId": "ep-..." }` if a key is already available. Set `modelId` to `""` to clear just the additional ID. |
 | `POST /api/auth/chatgpt/start` | Starts ChatGPT device authorization; the page sends `{}` |
 | `POST /api/auth/copilot/start` | Starts Copilot device authorization; the page sends `{}` |
 | `POST /api/auth/chatgpt/logout`, `POST /api/auth/copilot/logout` | Deletes the saved ChatGPT (`openai-codex` and `openai`) or Copilot credentials; the page sends `{}` |
@@ -653,6 +663,7 @@ Pass these variables to the **proxy process**, not just to another terminal runn
 | `MOONSHOT_API_KEY` / `MOONSHOT_CN_API_KEY` | Override the saved Moonshot AI global / Moonshot AI CN key (the CN name is gateway-specific); never persisted |
 | `MINIMAX_API_KEY` / `MINIMAX_CN_API_KEY` | Override the saved MiniMax global / MiniMax CN key; never persisted |
 | `OPENROUTER_API_KEY` | Overrides the saved OpenRouter key; never persisted |
+| `ARK_API_KEY` | Overrides the saved Volcengine Ark (China) key; never persisted |
 | `OPENAI_BASE_URL` | Base URL for `/models` and `/responses` in API-key mode; defaults to `https://api.openai.com/v1` and does not replace official Codex / ChatGPT OAuth endpoints |
 | `PI_AUTH_FILE` | Explicit read-only import source at startup; an existing destination is never overwritten |
 | `CLAUDE_CONFIG_DIR` | Actual CLI settings root; private backups, Statusline generations, and service state/logs live under its `claude-proxy/` directory; defaults to `~/.claude` |

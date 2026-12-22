@@ -33,6 +33,70 @@ async function send(provider, id, body = {}, { usage, env = {}, apiKey = "fixtur
   return { response, calls, stats };
 }
 
+test("Ark listing needs only a key, preserves manual IDs and isolates rotated credentials", async () => {
+  const { createArkCatalog } = require("../lib/ark-catalog");
+  let key = "fixture-ark-a";
+  const reads = [];
+  const store = { readAuth: () => ({ "volcengine-ark": { type: "api_key", modelId: "ep-example" } }) };
+  const catalog = createArkCatalog({ store, getKey: () => key, fetchImpl: (url, options) => {
+    assert.equal(url, "https://ark.cn-beijing.volces.com/api/v3/models");
+    assert.equal(options.method, "GET");
+    assert.equal(options.redirect, "error");
+    return new Promise((resolve) => reads.push({ key: options.headers.Authorization, resolve }));
+  } });
+  const old = catalog.list({ requireComplete: true });
+  const queued = catalog.list({ forceRefresh: true, requireComplete: true });
+  const rejected = Promise.all([assert.rejects(old, { code: "ARK_CATALOG_CHANGED" }), assert.rejects(queued, { code: "ARK_CATALOG_CHANGED" })]);
+  key = "fixture-ark-b";
+  const current = catalog.list();
+  assert.deepEqual(reads.map(({ key }) => key), ["Bearer fixture-ark-a", "Bearer fixture-ark-b"]);
+  const model = { id: "doubao-1.5-test", task_type: ["TextGeneration"], modalities: { input_modalities: ["text"], output_modalities: ["text"] }, token_limits: { context_window: 32000 } };
+  reads[0].resolve(Response.json({ object: "list", data: [] }));
+  reads[1].resolve(Response.json({ object: "list", data: [model, model, { ...model, id: "embed", task_type: ["TextEmbedding"] }] }));
+  await rejected;
+  assert.equal(reads.length, 2);
+  const rows = await current;
+  assert.deepEqual(rows.map(({ id }) => id), ["volcengine-ark/doubao-1.5-test", "volcengine-ark/ep-example"]);
+  assert.equal(rows[0].context_window, 32000);
+  assert.equal(rows[0].supports_tools, false);
+  assert.deepEqual(await catalog.list(), rows);
+  const forced = catalog.list({ forceRefresh: true, requireComplete: true });
+  const second = catalog.list({ forceRefresh: true });
+  reads[2].resolve(new Response("private failure", { status: 403 }));
+  await assert.rejects(forced, { code: "ARK_CATALOG_AUTH", status: 403 });
+  assert.deepEqual(await second, [rows[1]]);
+  assert.equal(reads.length, 3);
+});
+
+test("Ark sends explicit text models to the fixed endpoint through the pinned Pi SDK", async () => {
+  const { arkRoute } = require("../lib/ark-catalog");
+  const body = { model: "volcengine-ark/ep-example", system: "Hello", max_tokens: 123, messages: [{ role: "user", content: "Test" }] };
+  const route = arkRoute("ep-example");
+  const calls = [];
+  const options = { route, apiKey: "fixture-ark-key", fetchImpl: (url, init) => {
+    calls.push({ url, init });
+    return chatSse({ role: "assistant", content: "OK" }, "stop");
+  } };
+  const result = await requestPiModel(body, options);
+  assert.equal(result.content[0].text, "OK");
+  assert.equal(calls.length, 1);
+  const [{ url, init }] = calls;
+  const payload = payloadOf(init);
+  assert.equal(url, "https://ark.cn-beijing.volces.com/api/v3/chat/completions");
+  assert.equal(init.redirect, "error");
+  assert.equal(new Headers(init.headers).get("authorization"), "Bearer fixture-ark-key");
+  assert.equal(payload.model, "ep-example");
+  assert.equal(payload.max_tokens, 123);
+  assert.equal(payload.messages[0].role, "system");
+  assert.deepEqual(payload.stream_options, { include_usage: true });
+  assert.equal(Object.hasOwn(payload, "store"), false);
+  await assert.rejects(requestPiModel(body, { ...options, fetchImpl: () => new Response("private upstream failure", { status: 401 }) }),
+    { status: 401, message: "Volcengine Ark rejected the API key." });
+  const image = { type: "image", source: { type: "base64", data: "AAAA", media_type: "image/png" } };
+  await assert.rejects(requestPiModel({ ...body, messages: [{ role: "user", content: [image] }] }, options), { status: 400 });
+  assert.equal(calls.length, 1);
+});
+
 test("Z.ai catalog rows come from Pi with provider-qualified IDs for both endpoints", async () => {
   const registry = await loadPiModels();
   for (const provider of ["zai", "zai-coding-cn"]) {

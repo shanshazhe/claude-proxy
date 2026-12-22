@@ -38,7 +38,7 @@
     label { display: block; font-weight: 650; margin: 12px 0 6px; }
     .toggle { display: flex; align-items: center; gap: 10px; font-weight: 650; margin: 12px 0; }
     .toggle input { width: 20px; height: 20px; margin: 0; }
-    select, input[type="password"] { width: 100%; min-height: 44px; border: 1px solid #aab5c6; border-radius: 8px; padding: 8px 12px; background: Canvas; color: CanvasText; font: inherit; }
+    select, input[type="password"], #volcengine-ark-model-id { width: 100%; min-height: 44px; border: 1px solid #aab5c6; border-radius: 8px; padding: 8px 12px; background: Canvas; color: CanvasText; font: inherit; }
     input[type="password"] { margin-bottom: 12px; }
     select:disabled, textarea:disabled, input:disabled { opacity: .62; cursor: not-allowed; }
     textarea { width: 100%; min-height: 130px; resize: vertical; border: 1px solid #aab5c6; border-radius: 8px; padding: 12px; background: Canvas; color: CanvasText; font: 14px/1.5 ui-monospace, SFMono-Regular, Consolas, monospace; }
@@ -282,6 +282,21 @@
       </div>
       <p class="hint">Only one key is kept; saving replaces it. The key is checked on the first model request, not when saved.</p>
       <p id="openrouter-result" class="status" role="status" aria-live="polite"></p>
+    </section>
+
+    <section class="card" aria-labelledby="volcengine-ark-heading">
+      <h2 id="volcengine-ark-heading">Volcengine Ark (China)</h2>
+      <p id="volcengine-ark-status" class="status" role="status" aria-live="polite">Loading Ark status…</p>
+      <label for="volcengine-ark-api-key">Ark API key</label>
+      <input id="volcengine-ark-api-key" type="password" autocomplete="off" spellcheck="false" disabled>
+      <label for="volcengine-ark-model-id">Additional model or endpoint ID (optional)</label>
+      <input id="volcengine-ark-model-id" type="text" autocomplete="off" spellcheck="false" maxlength="128" placeholder="e.g. ep-…" disabled>
+      <p class="hint">Saving a key enables automatic listing of visible text models. Add an ID only for an unlisted model or private inference endpoint.</p>
+      <div class="row">
+        <button id="volcengine-ark-save" type="button" disabled>Save Ark settings</button>
+        <button id="volcengine-ark-remove" type="button" class="secondary" disabled hidden>Clear saved settings</button>
+      </div>
+      <p id="volcengine-ark-result" class="status" role="status" aria-live="polite"></p>
     </section>
     </div>
 
@@ -622,10 +637,10 @@
       for (const button of modelRefreshButtons) button.disabled = true;
       showModelRefresh("Refreshing managed Pi and OpenCode model lists…", "pending");
       try {
-        const result = await apiRequest("/api/auth/client-models/refresh", { method: "POST", body: "{}", timeoutMs: 20000 });
+        const result = await apiRequest("/api/auth/client-models/refresh", { method: "POST", body: "{}", timeoutMs: 45000 });
         const labels = { updated: "updated", unchanged: "already up to date", skipped: "skipped", failed: "could not refresh; existing settings kept" };
         const changed = result.pi === "updated" || result.openCode === "updated";
-        const detail = changed ? " Reload or reopen your client to see changes." : "";
+        const detail = result.arkCatalogError ? ` ${result.arkCatalogError}` : changed ? " Reload or reopen your client to see changes." : "";
         showModelRefresh(`Pi: ${labels[result.pi] || labels.failed}. OpenCode: ${labels[result.openCode] || labels.failed}.${detail}`,
           result.pi === "failed" || result.openCode === "failed" ? "error" : "");
       } catch (error) {
@@ -844,12 +859,14 @@
     }
 
     // One script for the API-key cards; element ids are prefixed with the provider name.
-    const keyProviders = ["zai", "zai-coding-cn", "deepseek", "kimi-coding", "moonshotai", "moonshotai-cn", "minimax", "minimax-cn", "openrouter"];
+    const arkProvider = "volcengine-ark";
+    const keyProviders = ["zai", "zai-coding-cn", "deepseek", "kimi-coding", "moonshotai", "moonshotai-cn", "minimax", "minimax-cn", "openrouter", arkProvider];
     const keyProviderNames = { "zai": { name: "Z.ai", env: "ZAI_API_KEY" }, "zai-coding-cn": { name: "Z.ai Coding CN", env: "ZAI_CODING_CN_API_KEY" },
       "deepseek": { name: "DeepSeek", env: "DEEPSEEK_API_KEY" }, "kimi-coding": { name: "Kimi For Coding", env: "KIMI_API_KEY" },
       "moonshotai": { name: "Moonshot AI", env: "MOONSHOT_API_KEY" }, "moonshotai-cn": { name: "Moonshot AI CN", env: "MOONSHOT_CN_API_KEY" },
       "minimax": { name: "MiniMax", env: "MINIMAX_API_KEY" }, "minimax-cn": { name: "MiniMax CN", env: "MINIMAX_CN_API_KEY" },
-      "openrouter": { name: "OpenRouter", env: "OPENROUTER_API_KEY" } };
+      "openrouter": { name: "OpenRouter", env: "OPENROUTER_API_KEY" },
+      [arkProvider]: { name: "Volcengine Ark", env: "ARK_API_KEY" } };
     const keyProviderState = Object.fromEntries(keyProviders.map((provider) => [provider, { status: undefined, busy: false }]));
     function renderKeyProviderStatus(provider, status) {
       const state = keyProviderState[provider];
@@ -857,6 +874,19 @@
       const { name, env } = keyProviderNames[provider];
       const input = document.getElementById(`${provider}-api-key`);
       const remove = document.getElementById(`${provider}-remove`);
+      if (provider === arkProvider) {
+        const supported = typeof status?.modelId === "string";
+        const model = document.getElementById(`${provider}-model-id`);
+        if (model.value === (model.defaultValue || "")) model.value = model.defaultValue = status?.modelId || "";
+        input.disabled = !supported || status.environmentOverride || state.busy;
+        model.disabled = !supported || state.busy;
+        document.getElementById(`${provider}-save`).disabled = model.disabled;
+        remove.disabled = remove.hidden = !supported || !status.saved || state.busy;
+        setMessage(document.getElementById(`${provider}-status`), !supported ? "Ark status is unavailable."
+          : status.environmentOverride ? "ARK_API_KEY is set in the proxy environment and takes precedence."
+          : status.configured ? "A saved Ark key is configured." : "No Ark key is saved.", status?.configured ? "success" : "");
+        return;
+      }
       const supported = typeof status?.suffix === "string";
       input.disabled = !supported || status.environmentOverride || state.busy;
       document.getElementById(`${provider}-save`).disabled = input.disabled;
@@ -871,18 +901,24 @@
     async function saveProviderKey(provider, remove) {
       const state = keyProviderState[provider];
       const input = document.getElementById(`${provider}-api-key`);
-      if (input.disabled || (remove && !state.status?.configured)) return;
+      const ark = provider === arkProvider;
+      const model = ark ? document.getElementById(`${provider}-model-id`) : null;
+      if (ark ? document.getElementById(`${provider}-${remove ? "remove" : "save"}`).disabled
+        : input.disabled || (remove && !state.status?.configured)) return;
       const result = document.getElementById(`${provider}-result`);
-      const apiKey = remove ? "" : input.value.trim();
-      if (!remove && !apiKey) { setMessage(result, `Enter a ${keyProviderNames[provider].name} API key.`, "error"); return; }
+      const apiKey = remove || input.disabled ? "" : input.value.trim();
+      const modelId = model?.value.trim();
+      if (!remove && !apiKey && !(ark && state.status?.configured)) { setMessage(result, `Enter a ${keyProviderNames[provider].name} API key.`, "error"); return; }
       state.busy = true;
       if (!remove) input.value = "";
       renderKeyProviderStatus(provider, state.status);
       setMessage(result, remove ? "Removing the saved key…" : "Saving the key…");
       try {
-        const body = remove ? { provider, remove: true } : { provider, apiKey };
+        const body = remove ? { provider, remove: true } : { provider, ...(apiKey && { apiKey }), ...(ark && { modelId }) };
         const response = await apiRequest("/api/auth/provider-key/configure", { method: "POST", body: JSON.stringify(body), timeoutMs: 15000 });
-        setMessage(result, remove ? (response.changed ? "Saved key removed." : "No saved key to remove.")
+        if (ark) model.value = model.defaultValue = remove ? "" : modelId;
+        setMessage(result, ark ? (remove ? "Saved Ark settings cleared." : "Ark settings saved. Start a new Claude Code session if /model still shows the old list.")
+          : remove ? (response.changed ? "Saved key removed." : "No saved key to remove.")
           : "Key saved. Start a new Claude Code session if /model still shows the old list.", "success");
       } catch (error) {
         setMessage(result, error.httpStatus ? error.message : `Unable to update the ${keyProviderNames[provider].name} key. Please try again.`, "error");

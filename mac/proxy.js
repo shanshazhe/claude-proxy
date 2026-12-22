@@ -9,6 +9,9 @@ const { requestPiModel } = require("../lib/pi-model");
 const { withClientSafeguardResults } = require("../lib/mock-safeguards");
 const { selectModel, catalogModelId, toGatewayModels } = require("../lib/model-routing");
 const { createModelDiscovery } = require("../lib/model-discovery");
+const { ARK_PROVIDER, isArkModelId } = require("../lib/key-providers");
+const { ArkCatalogError, arkRoute, createArkCatalog } = require("../lib/ark-catalog");
+const { readProviderApiKey } = require("../lib/pi-auth");
 const { parseWebSearchRequest, runWebSearch, toAnthropicMessage, toAnthropicEvents } = require("../lib/web-search");
 const { createOnlineSummary, createSummarySettings, createConsultPeerModelSettings, createConsultPeerSecondModelSettings, measureSupersededReads,
   getSummaryClientSession, setFeatures: setGatewayFeatures, RETENTION_OPTIONS } = require("../lib/online-summary");
@@ -47,6 +50,30 @@ const getGptModels = createModelDiscovery({
   gptOnly: true,
   onWarning: (provider, message) => console.warn(`Startup model catalog fallback (${provider}): ${message}`)
 });
+const arkCatalog = createArkCatalog({ store: credentialStore,
+  getKey: () => readProviderApiKey(ARK_PROVIDER, { store: credentialStore }),
+  onWarning: (message) => logWarn("ark-models", message) });
+
+function isLocalArkRequest(req) {
+  const { headers, socket } = req;
+  const port = socket?.localPort;
+  return ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(socket?.remoteAddress) &&
+    headers.origin === undefined && headers["sec-fetch-site"] === undefined &&
+    [`127.0.0.1:${port}`, `localhost:${port}`, `[::1]:${port}`].includes(headers.host?.toLowerCase());
+}
+
+function isArkRouteId(id) {
+  return id === ARK_PROVIDER || id?.startsWith(`${ARK_PROVIDER}/`);
+}
+
+async function withArkModels(options, includeArk = true) {
+  const [catalog, ark] = await Promise.all([getAvailableModels(options), includeArk ? arkCatalog.list(options) : []]);
+  if (!catalog) return null;
+  // Drop foreign rows that normalize to a reserved Ark ID.
+  const otherModels = catalog.data.filter(({ id }) => !isArkRouteId(id.replace(/^anthropic\//, "").replace(/\[1m\]$/i, "")));
+  return { ...catalog, data: [...otherModels, ...ark] };
+}
+
 const summaryModel = createSummaryModel({
   getAvailableModels,
   // 页面选择的模型每次请求重新读取，修改无需重启代理。
@@ -721,7 +748,7 @@ const webAccess = createWebAccessBackend({ configRoot: getClaudeConfigRoot() });
 const clientWebAccess = createOpenCodeWebAccess({ configRoot: getClaudeConfigRoot() });
 const openCode = createOpenCodeConfig({ port: PORT, webAccess: clientWebAccess,
   isPeerEnabled: () => onlineSummary.getStatus().consultPeer === true,
-  listModels: async (options) => (await getAvailableModels({ waitForRefresh: true, ...options }))?.data ?? [] });
+  listModels: async (options) => (await withArkModels({ waitForRefresh: true, ...options }))?.data ?? [] });
 // 缓存统计既写日志，也保留在内存里供本地页面的 Prompt Cache 标签查看。
 const cacheStats = createCacheStats();
 // 按天累计的节省统计落盘保留 7 天，供 Prompt Cache 标签判断摘要阈值。
@@ -738,23 +765,31 @@ const piClient = createPiClientConfig({ provider: "claude-proxy", port: PORT,
   isPeerEnabled: () => onlineSummary.getStatus().consultPeer === true });
 let pendingClientRefresh;
 function refreshClientModels({ forceRefresh = false } = {}) {
-  if (pendingClientRefresh) return pendingClientRefresh;
-  let catalog;
-  const load = () => catalog ||= openCode.loadClientCatalog({ requireComplete: true, forceRefresh }).then((snapshot) => ({
-    ...snapshot, assertCurrent() {
-      if (shutdownStarted) throw new Error("Proxy is shutting down");
-      snapshot.assertCurrent();
-    }
-  }));
-  const refresh = async (client) => {
-    try {
-      const result = await client.refreshModels(load);
-      return result === null ? "skipped" : result.changed ? "updated" : "unchanged";
-    } catch (_) { return "failed"; }
+  const previous = pendingClientRefresh;
+  if (previous && (!forceRefresh || previous.forceRefresh)) return previous.promise;
+  const pending = { forceRefresh };
+  const run = async () => {
+    if (shutdownStarted) return { pi: "skipped", openCode: "skipped" };
+    let catalog, catalogError;
+    const load = () => catalog ||= openCode.loadClientCatalog({ requireComplete: true, forceRefresh }).then((snapshot) => ({
+      ...snapshot, assertCurrent() {
+        if (shutdownStarted) throw new Error("Proxy is shutting down");
+        snapshot.assertCurrent();
+      }
+    }), (error) => { if (error instanceof ArkCatalogError) catalogError = error.code; throw error; });
+    const refresh = async (client) => {
+      try {
+        const result = await client.refreshModels(load);
+        return result === null ? "skipped" : result.changed ? "updated" : "unchanged";
+      } catch (_) { return "failed"; }
+    };
+    const [pi, openCodeResult] = await Promise.all([refresh(piClient), refresh(openCode)]);
+    return { pi, openCode: openCodeResult, ...(catalogError && { catalogError }) };
   };
-  pendingClientRefresh = Promise.all([refresh(piClient), refresh(openCode)])
-    .then(([pi, openCode]) => ({ pi, openCode })).finally(() => { pendingClientRefresh = null; });
-  return pendingClientRefresh;
+  pending.promise = (previous ? previous.promise.then(run, run) : run())
+    .finally(() => { if (pendingClientRefresh === pending) pendingClientRefresh = null; });
+  pendingClientRefresh = pending;
+  return pending.promise;
 }
 const authRouter = createAuthRouter({
   piClient,
@@ -798,6 +833,7 @@ const authRouter = createAuthRouter({
   },
   onCredentialsChanged: (provider, { preserveCatalog = false } = {}) => {
     openCode.invalidateCatalog();
+    if (provider === ARK_PROVIDER) { arkCatalog.invalidate(); return; }
     if (provider === "nvidia") { getAvailableModels.invalidate(preserveCatalog ? undefined : provider); return; }
     getAvailableModels.invalidate();
     getGptModels.invalidate();
@@ -846,8 +882,9 @@ const server = http.createServer(async (req, res) => {
   if (requestUrl.pathname === "/v1/models" && req.method === "GET") {
     res.writeHead(200, { "Content-Type": "application/json" });
     const waitForRefresh = requestUrl.searchParams.get("wait_for_refresh") === "true";
-    const discoverModels = requestUrl.searchParams.get("provider") === "gpt" ? getGptModels : getAvailableModels;
-    res.end(JSON.stringify(toGatewayModels(await discoverModels({ waitForRefresh }))));
+    const catalog = requestUrl.searchParams.get("provider") === "gpt" ? await getGptModels({ waitForRefresh })
+      : await withArkModels({ waitForRefresh }, isLocalArkRequest(req));
+    res.end(JSON.stringify(toGatewayModels(catalog)));
     return;
   }
 
@@ -906,7 +943,16 @@ const server = http.createServer(async (req, res) => {
 
         const operation = new URL(req.url, "http://localhost").pathname;
         if (readOnly && operation !== "/v1/messages/count_tokens") { sendJsonError(res, 404, "Unsupported messages operation"); return; }
-        const route = await resolveGatewayModel(model, getAvailableModels);
+        let route;
+        if (isArkRouteId(model)) {
+          res.removeHeader("Access-Control-Allow-Origin");
+          if (!isLocalArkRequest(req)) { sendJsonError(res, 403, "Volcengine Ark is only available to local non-browser clients."); return; }
+          const id = model.slice(ARK_PROVIDER.length + 1);
+          if (!isArkModelId(id)) { sendJsonError(res, 400, "Invalid Ark model or endpoint ID."); return; }
+          route = arkRoute(id);
+        } else {
+          route = await resolveGatewayModel(model, getAvailableModels);
+        }
         if (!route?.api) { sendJsonError(res, 400, `Unsupported model: ${model || "(missing)"}`); return; }
         anthropicBody.model = route.id;
         const clientModel = catalogModelId(route.id.replace(/\[1m\]$/i, ""), route.owned_by);

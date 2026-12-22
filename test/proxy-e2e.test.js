@@ -90,6 +90,7 @@ for (const platform of ["mac", "windows"]) {
     const setup = nativeRequire("../lib/claude-setup");
     const auth = nativeRequire("../lib/auth-server");
     const observations = nativeRequire("../lib/online-summary");
+    let arkCatalogReads = 0;
     const context = {
       require: (name) => {
         if (name === "http") return { createServer: (handler) => { server = http.createServer(handler); return server; } };
@@ -111,11 +112,25 @@ for (const platform of ["mac", "windows"]) {
           return { enqueue: () => { throw new Error("Unexpected maintenance job in provider routing test"); } };
         } };
         if (name === "../lib/credential-store") return { defaultStore: store };
+        if (name === "../lib/pi-auth") return { ...nativeRequire(name), readProviderApiKey: (provider, options) =>
+          nativeRequire(name).readProviderApiKey(provider, { ...options, env: {} }) };
+        if (name === "../lib/ark-catalog") {
+          const ark = nativeRequire(name);
+          return { ...ark, createArkCatalog: (options) => ark.createArkCatalog({ ...options, fetchImpl: async (url, init) => {
+            assert.equal(url, `${ark.ARK_BASE_URL}/models`);
+            assert.equal(init.headers.Authorization, "Bearer fixture-ark-only-key");
+            arkCatalogReads++;
+            return Response.json({ object: "list", data: [{ id: "doubao-test", task_type: ["TextGeneration"],
+              modalities: { input_modalities: ["text"], output_modalities: ["text"] } }] });
+          } }) };
+        }
         if (name === "../lib/model-discovery") return { createModelDiscovery: ({ gptOnly = false } = {}) => Object.assign(async (options) => {
           discoveryOptions.push({ ...options, gptOnly });
           return { object: "list", data: gptOnly ? [{ id: "gpt-test", owned_by: "openai", api: "openai-responses", context_window: 872000 }]
             : [{ id: "gpt-test", owned_by: "openai", api: "openai-responses" }, { id: "claude-sonnet-test", owned_by: "github-copilot", api: "anthropic-messages" },
-              { id: "vendor/model-test", owned_by: "nvidia", api: "openai-completions" }] };
+              { id: "vendor/model-test", owned_by: "nvidia", api: "openai-completions" },
+              ...["volcengine-ark", "anthropic/volcengine-ark[1m]", "volcengine-ark/foreign"].map((id) =>
+                ({ id, owned_by: "nvidia", api: "openai-completions" }))] };
         }, { invalidate: () => invalidations.push(gptOnly) }) };
         if (name === "../lib/auth-server") return { createAuthRouter: (options) => { authOptions = options; router = auth.createAuthRouter(options); return router; } };
         if (name === "../lib/opencode-config") return { createOpenCodeConfig: (options) =>
@@ -164,8 +179,10 @@ for (const platform of ["mac", "windows"]) {
             }
           }) };
         }
-        if (name === "../lib/pi-capabilities") return { ...nativeRequire(name), countTokens: (body, req, res) => copilot.forwardClaudeCount(body, req, res, {
-          fetchImpl: copilotFetch, loadAuth: async () => ({ token: "mock-only", baseUrl: "https://mock.example" }) }) };
+        if (name === "../lib/pi-capabilities") return { ...nativeRequire(name), countTokens: (body, req, res, capabilities) =>
+          body.model.startsWith("volcengine-ark/") ? nativeRequire(name).countTokens(body, req, res, capabilities)
+            : copilot.forwardClaudeCount(body, req, res, { fetchImpl: copilotFetch,
+              loadAuth: async () => ({ token: "mock-only", baseUrl: "https://mock.example" }) }) };
         return nativeRequire(name);
       },
       __filename: filename, __dirname: path.dirname(filename), process, Buffer, URL, setTimeout, clearTimeout, setInterval, clearInterval,
@@ -245,6 +262,30 @@ for (const platform of ["mac", "windows"]) {
     assert.deepEqual(await (await fetch(base + "/v1/models")).json(), models, "GPT-only requests must not narrow the /model menu");
     authOptions.onCredentialsChanged();
     assert.deepEqual(invalidations.sort(), [false, true], "credential changes invalidate both independent caches");
+    const arkProvider = "volcengine-ark";
+    const apiKey = "fixture-ark-only-key";
+    const saveArk = (fields) => fetch(base + "/api/auth/provider-key/configure", { method: "POST", headers, body: JSON.stringify({ provider: arkProvider, ...fields }) });
+    assert.equal((await saveArk({ apiKey })).status, 200);
+    assert.deepEqual(store.readAuth()[arkProvider], { type: "api_key", key: apiKey });
+    assert.deepEqual(await (await fetch(base + "/v1/models", { headers: { Origin: "http://foreign.test" } })).json(), models);
+    assert.equal(arkCatalogReads, 0);
+    const arkModel = "anthropic/volcengine-ark/doubao-test";
+    const arkModels = (await (await fetch(base + "/v1/models")).json()).data;
+    assert.equal(arkModels.at(-1).id, arkModel);
+    assert.equal(arkModels.at(-1).supports_tools, false);
+    assert.equal(arkCatalogReads, 1);
+    const countArk = (model, headers = {}) => fetch(base + "/v1/messages/count_tokens", { method: "POST",
+      headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify({ model, messages: [{ role: "user", content: "Count me" }] }) });
+    const arkCount = await countArk(arkModel);
+    assert.equal(arkCount.headers.get("x-token-count-method"), "conservative-utf8-estimate");
+    assert.ok((await arkCount.json()).input_tokens > 0);
+    assert.equal((await countArk(arkModel, { Origin: "http://foreign.test" })).status, 403);
+    assert.equal((await countArk("anthropic/volcengine-ark/ep-unknown")).status, 200);
+    assert.equal(arkCatalogReads, 1, "explicit IDs never await the catalog");
+    assert.equal((await saveArk({ modelId: "ep-private" })).status, 200);
+    assert.equal((await (await fetch(base + "/v1/models")).json()).data.at(-1).id, "anthropic/volcengine-ark/ep-private");
+    assert.equal((await saveArk({ remove: true })).status, 200);
+    assert.deepEqual(await (await fetch(base + "/v1/models")).json(), models);
     const image = { type: "image", source: { type: "base64", media_type: "image/png", data: "AA==" } };
     for (const model of ["anthropic/openai/gpt-test", "anthropic/claude-sonnet-test"]) {
       for (const stream of [false, true]) {
