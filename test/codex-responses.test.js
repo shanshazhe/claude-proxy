@@ -2,7 +2,7 @@
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { convertCodexRequest, createResponse } = require("../lib/codex-responses");
+const { convertCodexRequest, createResponse, codexUpstreamError } = require("../lib/codex-responses");
 const { toMessagesBody, createPiResponseAdapter } = require("../lib/codex-messages");
 
 const tools = [{ type: "function", name: "shell_command", parameters: { type: "object" } }];
@@ -14,6 +14,39 @@ const adapt = (body, route) => {
   const request = convertCodexRequest({ ...input, ...body, model: route.id });
   return createPiResponseAdapter(request, route, createResponse(request));
 };
+
+test("Codex keeps later system and developer instructions in order for capable providers", () => {
+  const request = convertCodexRequest({ ...input, instructions: "Initial policy", input: [
+    { role: "user", content: "First message" },
+    { role: "developer", content: [{ type: "input_text", text: "Updated policy" }] },
+    { role: "assistant", content: "First answer" },
+    { role: "system", content: "Second policy update" },
+    { role: "user", content: "Next message" }
+  ] });
+  const native = toMessagesBody(request, { midConversationSystemMessages: true });
+  assert.deepEqual(native.system, [{ type: "text", text: "Initial policy" }]);
+  assert.deepEqual(native.messages.map(({ role, content }) => [role, content.map(({ text }) => text)]), [
+    ["user", ["First message"]], ["system", ["Updated policy"]], ["assistant", ["First answer"]],
+    ["system", ["Second policy update"]], ["user", ["Next message"]]
+  ]);
+  const fallback = toMessagesBody(request);
+  assert.deepEqual(fallback.system, native.system);
+  assert.deepEqual(fallback.messages.map(({ role, content }) => [role, content.map(({ text }) => text)]), [
+    ["user", ["First message", "Updated policy"]], ["assistant", ["First answer"]], ["user", ["Second policy update", "Next message"]]
+  ]);
+});
+
+test("Codex normalizes both upstream context-limit codes without exposing provider details", () => {
+  for (const code of ["context_length_exceeded", "max_context_length_exceeded"]) {
+    const failure = codexUpstreamError({ status: 400, code, message: "private upstream detail" });
+    assert.equal(failure.status, 400);
+    assert.equal(failure.error.type, "invalid_request_error");
+    assert.equal(failure.error.code, "context_length_exceeded");
+    assert.match(failure.error.message, /context window/i);
+    assert.doesNotMatch(failure.error.message, /private upstream detail/);
+  }
+  assert.equal(codexUpstreamError({ status: 400, code: "unsupported_value" }).error.code, "invalid_request_error");
+});
 
 test("Codex forwards the requested reasoning effort unchanged on GPT and NVIDIA only", () => {
   for (const effort of ["low", "medium", "high", "xhigh", "max"]) {

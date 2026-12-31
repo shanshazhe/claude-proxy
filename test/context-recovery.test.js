@@ -78,6 +78,29 @@ for (const platform of ["mac", "windows"]) {
     }
     assert.equal(calls(), 2);
   }));
+
+  test(`${platform} Codex exposes a dedicated context-limit code in JSON and SSE`, () => proxy(platform, async (url, calls) => {
+    for (const stream of [true, false]) {
+      const response = await fetch(url + "/v1/responses", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ model: "anthropic/openai/gpt-6.1-sol", stream, input: "fixture" }) });
+      const text = await response.text();
+      assert.equal(response.status, stream ? 200 : 400, text);
+      let failure;
+      if (stream) {
+        const frames = text.split("\n\n").filter((part) => part.startsWith("event: response.failed\n"));
+        assert.equal(frames.length, 1);
+        failure = JSON.parse(frames[0].split("\ndata: ")[1]).response;
+        assert.equal(failure.status, "failed");
+        assert.doesNotMatch(text, /^event: response\.completed/m);
+      } else {
+        failure = JSON.parse(text);
+      }
+      assert.equal(failure.error.type, "invalid_request_error");
+      assert.equal(failure.error.code, "context_length_exceeded");
+      assert.doesNotMatch(text, /Your input exceeds the context window of this model\./);
+    }
+    assert.equal(calls(), 2);
+  }));
 }
 
 test("local token estimate includes instructions, tools, Unicode and all message blocks without mutating input", () => {

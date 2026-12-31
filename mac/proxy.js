@@ -790,7 +790,9 @@ async function handleCodexRequest(req, res, requestId, pathname) {
     }
     if (res.destroyed) return;
     if (!route?.api) return error(400, "Unsupported gateway model");
-    const messages = toMessagesBody(normalized, { toolsSupported: route.owned_by !== ARK_PROVIDER });
+    const midConversationSystemMessages = isResponsesDescriptor(route) ||
+      (route.api === "anthropic-messages" && route.owned_by === "github-copilot");
+    const messages = toMessagesBody(normalized, { toolsSupported: route.owned_by !== ARK_PROVIDER, midConversationSystemMessages });
     messages.model = route.id;
     const cacheKey = (typeof body.prompt_cache_key === "string" && body.prompt_cache_key) || req.headers["session-id"];
     if (isResponsesDescriptor(route) && process.env.OPENAI_PROMPT_CACHE !== "0" && typeof cacheKey === "string" && cacheKey) {

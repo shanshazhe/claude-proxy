@@ -518,11 +518,16 @@ for (const platform of ["mac", "windows"]) {
     assert.equal((await responses({ previous_response_id: "resp_old" })).status, 400);
     assert.equal((await responses({ model: "unknown-model" })).status, 400);
     assert.equal(upstream.length, before);
-    const json = await responses({ reasoning: { effort: "xhigh" }, prompt_cache_key: "test-session" });
+    const instructionHistory = [{ role: "user", content: "First message" },
+      { role: "developer", content: "Updated policy" }, { role: "user", content: "Next message" }];
+    const json = await responses({ input: instructionHistory, reasoning: { effort: "xhigh" }, prompt_cache_key: "test-session" });
     const answer = await json.json();
     assert.equal(json.status, 200, JSON.stringify(answer));
     assert.equal(answer.output[0].content[0].text, "mock reply");
     assert.deepEqual(upstream.at(-1).payload.reasoning, { effort: "xhigh" });
+    const gptInput = upstream.at(-1).payload.input;
+    assert.deepEqual(gptInput.map(({ role }) => role), ["user", "developer", "user"]);
+    assert.match(gptInput[1].content, /Updated policy/);
     assert.match(upstream.at(-1).payload.prompt_cache_key, /^codex-[a-f0-9]{48}$/);
     const sse = await responses({ model: "anthropic/vendor/model-test", stream: true, reasoning: { effort: "max" } });
     assert.equal(sse.status, 200);
@@ -531,10 +536,13 @@ for (const platform of ["mac", "windows"]) {
     assert.match(frames, /event: response.reasoning_text.delta/);
     assert.match(frames, /event: response.completed/);
     assert.equal(upstream.at(-1).payload.reasoning_effort, "max");
-    const copilotResponse = await responses({ model: "anthropic/claude-sonnet-test" });
+    const copilotResponse = await responses({ model: "anthropic/claude-sonnet-test", input: instructionHistory });
     const copilotAnswer = await copilotResponse.json();
     assert.equal(copilotResponse.status, 200, JSON.stringify(copilotAnswer));
     assert.equal(copilotAnswer.output[0].content[0].text, "native reply");
+    const claudeInput = upstream.at(-1).payload.messages;
+    assert.doesNotMatch(JSON.stringify(claudeInput.filter(({ role }) => role === "user")), /Updated policy/);
+    assert.match(JSON.stringify(claudeInput.find(({ role }) => role === "system")), /Updated policy/);
     assert.doesNotMatch(JSON.stringify(copilotAnswer), /native thought|native-signature|native-redacted-data/);
     const directFetch = await fetch(base + "/v1/web-fetch", { method: "POST",
       headers: { "Content-Type": "application/json" }, body: '{"url":"https://example.test/"}' });
