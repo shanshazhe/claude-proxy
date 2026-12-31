@@ -113,6 +113,7 @@
       <button id="tab-consults" class="tab" type="button" role="tab" aria-controls="panel-consults" aria-selected="false" tabindex="-1">Consults</button>
       <button id="tab-opencode" class="tab" type="button" role="tab" aria-controls="panel-opencode" aria-selected="false" tabindex="-1">OpenCode</button>
       <button id="tab-pi" class="tab" type="button" role="tab" aria-controls="panel-pi" aria-selected="false" tabindex="-1">Pi</button>
+      <button id="tab-codex" class="tab" type="button" role="tab" aria-controls="panel-codex" aria-selected="false" tabindex="-1">Codex</button>
     </nav>
 
     <div id="panel-login" role="tabpanel" aria-labelledby="tab-login">
@@ -424,12 +425,39 @@
       </section>
     </div>
 
+    <div id="panel-codex" role="tabpanel" aria-labelledby="tab-codex" hidden>
+      <section class="card" aria-labelledby="codex-heading">
+        <h2 id="codex-heading">Codex CLI</h2>
+        <p class="hint">Configure Codex backs up your main config.toml and makes the gateway the default for plain codex. Remove Config restores your previous defaults and keeps other settings, MCP registrations, login, sessions, and model list. If you used the old isolated setup, click Configure Codex here before using plain codex. Reopen Codex after changes.</p>
+        <p id="codex-status" class="status" role="status" aria-live="polite"></p>
+        <p><code id="codex-command"></code></p>
+        <div class="row">
+          <button id="codex-configure" type="button" disabled>Configure Codex</button>
+          <button id="codex-remove" class="secondary" type="button" disabled>Remove Config</button>
+          <button id="codex-refresh-models" type="button" class="secondary">Refresh Model Lists</button>
+        </div>
+        <p id="codex-refresh-status" class="status" role="status" aria-live="polite"></p>
+      </section>
+      <section class="card" aria-labelledby="codex-peer-heading">
+        <h2 id="codex-peer-heading">Peer Consult MCP</h2>
+        <label><input id="codex-peer-enabled" type="checkbox" disabled> Register Peer Consult in Codex</label>
+        <p id="codex-peer-status" class="status" role="status" aria-live="polite">Loading Peer Consult configuration…</p>
+        <p class="hint">Registers in the main Codex config.toml independently of the default model provider. Restart Codex after changing registration. The gateway’s Peer Consult switch in Settings must also be on.</p>
+      </section>
+      <section class="card" aria-labelledby="codex-web-access-heading">
+        <h2 id="codex-web-access-heading">Web Access MCP</h2>
+        <label><input id="codex-web-access-enabled" type="checkbox" disabled> Register Web Access in Codex</label>
+        <p id="codex-web-access-status" class="status" role="status" aria-live="polite">Loading Web Access configuration…</p>
+        <p class="hint">Uses the existing search settings and registers in the main Codex config.toml. Restart Codex after changing registration. Disabling keeps the bundle and does not change other clients.</p>
+      </section>
+    </div>
+
     <p class="footnote">Local access only. Do not share device codes or API keys.</p>
   </main>
   <script nonce="__AUTH_NONCE__">
     "use strict";
 
-    const tabs = ["login", "settings", "claude-code", "cache", "sessions", "consults", "opencode", "pi"].map((name) => ({ name, tab: document.getElementById("tab-" + name), panel: document.getElementById("panel-" + name) }));
+    const tabs = ["login", "settings", "claude-code", "cache", "sessions", "consults", "opencode", "pi", "codex"].map((name) => ({ name, tab: document.getElementById("tab-" + name), panel: document.getElementById("panel-" + name) }));
     function selectTab(selected, focus) {
       for (const { name, tab, panel } of tabs) {
         const on = name === selected;
@@ -443,6 +471,7 @@
       if (selected === "sessions") refreshSnapshots();
       if (selected === "consults") refreshConsults();
       if (selected === "pi") refreshPi();
+      if (selected === "codex") { updateCodex(); refreshCodexPeer(); refreshCodexWebAccess(); }
       if (selected === "opencode") { refreshOpenCode(); refreshOpenCodePeer(); refreshOpenCodeWebAccess(); }
       scheduleConsultRefresh();
     }
@@ -517,22 +546,112 @@
       toggle.addEventListener("change", () => { if (!toggle.disabled) return changePi(kind, toggle.checked); });
     }
 
-    const modelRefreshButtons = ["pi", "opencode"].map((id) => document.getElementById(`${id}-refresh-models`));
-    const modelRefreshMessages = ["pi", "opencode"].map((id) => document.getElementById(`${id}-refresh-status`));
+    function bindClientMcp(clientId, client, id, route, label, server, needsGateway = false) {
+      const toggle = document.getElementById(`${clientId}-${id}-enabled`);
+      const element = document.getElementById(`${clientId}-${id}-status`);
+      const endpoint = `/api/auth/${clientId}/${route}`;
+      let busy = false;
+      let version = 0;
+      let removalToken;
+      const read = () => apiRequest(endpoint).catch(() => ({ state: "unavailable" }));
+      function render({ state, gatewayEnabled, removalToken: token, backup }, error) {
+        removalToken = state === "edited" ? token : undefined;
+        toggle.checked = ["installed", "outdated", "edited"].includes(state);
+        toggle.disabled = busy || (!removalToken && !["absent", "installed", "outdated"].includes(state));
+        const messages = {
+          absent: backup ? `Removed ${label} from ${client}. Backup in the Codex config directory: ${backup}.` : `${label} is not registered in ${client}.`,
+          installed: `Registered in ${client}.`,
+          edited: `Registered in ${client} with custom settings. Uncheck to remove after confirmation.`,
+          outdated: "Registration or the bundled server is outdated. Turn this off and back on to refresh it.",
+          conflict: clientId === "codex" ? `A ${server} entry already exists or was edited, or Codex’s config path is unsafe. No files were changed.` :
+            `A ${server} entry already exists or was edited. Manage it in ${client}’s config; it was left unchanged.`,
+          invalid_config: "Codex config.toml has invalid TOML or UTF-8. Fix it and reopen this tab.",
+          unavailable: `Unable to read ${client}’s MCP configuration.`
+        };
+        const hint = needsGateway && (state === "installed" || state === "edited") && !gatewayEnabled
+          ? " Turn on Peer Consult in Settings before making a call." : "";
+        setMessage(element, error || (messages[state] || messages.unavailable) + hint, error ? "error" : "");
+      }
+      toggle.addEventListener("change", async () => {
+        if (busy || toggle.disabled) return;
+        const enabled = toggle.checked;
+        const token = !enabled ? removalToken : undefined;
+        if (token) {
+          toggle.checked = true;
+          if (!window.confirm("Remove Peer Consult from Codex? Its custom per-tool settings, including approvals, will also be removed. A backup will be kept.")) return;
+        }
+        busy = true;
+        version++;
+        toggle.disabled = true;
+        try {
+          const result = await apiRequest(`${endpoint}/configure`, { method: "POST", body: JSON.stringify({ enabled, removalToken: token }) });
+          busy = false;
+          render(result);
+        } catch (error) {
+          const status = await read();
+          busy = false;
+          render(status, error.message);
+        }
+      });
+      return async () => {
+        if (busy) return;
+        const current = ++version;
+        const status = await read();
+        if (current === version) render(status);
+      };
+    }
+    const refreshCodexPeer = bindClientMcp("codex", "Codex", "peer", "peer-consult", "Peer Consult", "consult-peer", true);
+    const refreshCodexWebAccess = bindClientMcp("codex", "Codex", "web-access", "web-access", "Web Access", "pi-web-access");
+
+    const codexButton = document.getElementById("codex-configure");
+    const codexRemove = document.getElementById("codex-remove");
+    const codexStatus = document.getElementById("codex-status");
+    const codexCommand = document.getElementById("codex-command");
+    let codexBusy = false;
+    let codexVersion = 0;
+    async function updateCodex(action) {
+      if (codexBusy) return;
+      const version = ++codexVersion;
+      if (action) codexBusy = true;
+      codexButton.disabled = codexRemove.disabled = true;
+      try {
+        const result = await apiRequest(action ? `/api/auth/codex/${action}` : "/api/auth/codex",
+          action ? { method: "POST", body: "{}", timeoutMs: 45000 } : {});
+        if (version !== codexVersion) return;
+        codexCommand.textContent = result.state === "installed" ? result.command : "";
+        codexButton.disabled = !["installed", "absent"].includes(result.state);
+        codexRemove.disabled = result.state !== "installed";
+        setMessage(codexStatus, result.state === "conflict" ? "The main Codex configuration is unsafe, has a conflicting provider, or its managed settings were edited." :
+          result.state === "installed" ? "Configured. Run codex normally to use the gateway." :
+            action === "remove" ? "Previous Codex defaults restored. Model list, sessions, and history were kept." : "Codex is not configured to use the gateway by default.",
+          result.state === "conflict" ? "error" : "");
+      } catch (error) {
+        if (version !== codexVersion) return;
+        // The write outcome may be unknown. Reopen the tab to reload the current state before retrying removal.
+        codexButton.disabled = false;
+        setMessage(codexStatus, error.message, "error");
+      } finally { if (action) codexBusy = false; }
+    }
+    codexButton.addEventListener("click", () => updateCodex("configure"));
+    codexRemove.addEventListener("click", () => updateCodex("remove"));
+
+    const modelRefreshButtons = ["pi", "opencode", "codex"].map((id) => document.getElementById(`${id}-refresh-models`));
+    const modelRefreshMessages = ["pi", "opencode", "codex"].map((id) => document.getElementById(`${id}-refresh-status`));
     let clientModelsRefreshing = false;
     const showModelRefresh = (message, kind) => modelRefreshMessages.forEach((el) => setMessage(el, message, kind));
     async function refreshClientModels() {
       if (clientModelsRefreshing) return;
       clientModelsRefreshing = true;
       for (const button of modelRefreshButtons) button.disabled = true;
-      showModelRefresh("Refreshing managed Pi and OpenCode model lists…", "pending");
+      showModelRefresh("Refreshing managed Pi, OpenCode, and Codex model lists…", "pending");
       try {
         const result = await apiRequest("/api/auth/client-models/refresh", { method: "POST", body: "{}", timeoutMs: 45000 });
         const labels = { updated: "updated", unchanged: "already up to date", skipped: "skipped", failed: "could not refresh; existing settings kept" };
-        const changed = result.pi === "updated" || result.openCode === "updated";
+        const clients = [["Pi", result.pi], ["OpenCode", result.openCode], ["Codex", result.codex ?? "skipped"]];
+        const changed = clients.some(([, state]) => state === "updated");
         const detail = result.arkCatalogError ? ` ${result.arkCatalogError}` : changed ? " Reload or reopen your client to see changes." : "";
-        showModelRefresh(`Pi: ${labels[result.pi] || labels.failed}. OpenCode: ${labels[result.openCode] || labels.failed}.${detail}`,
-          result.pi === "failed" || result.openCode === "failed" ? "error" : "");
+        const summary = clients.map(([label, state]) => `${label}: ${labels[state] || labels.failed}.`).join(" ");
+        showModelRefresh(summary + detail, clients.some(([, state]) => state === "failed") ? "error" : "");
       } catch (error) {
         showModelRefresh(error.name === "AbortError" ? "Unable to confirm the model refresh." : error.message, "error");
       } finally {
@@ -670,7 +789,7 @@
         });
         if (response.status === 202 && path === "/api/auth/macos/service/configure") return { ...(await response.json()), _httpStatus: 202 };
         if (!response.ok) {
-          if (path.endsWith("/configure") || path.endsWith("/coding-discipline/install") || path === "/api/auth/opencode/remove" || path === "/api/auth/client-models/refresh") {
+          if (path.endsWith("/configure") || path.endsWith("/coding-discipline/install") || path === "/api/auth/opencode/remove" || path === "/api/auth/codex/remove" || path === "/api/auth/client-models/refresh") {
             const failure = await response.json();
             const fields = Array.isArray(failure.fields) ? ` ${failure.fields.join(", ")}` : "";
             throw Object.assign(new Error(`${failure.error || "Unable to configure. Please try again."}${fields}`), { httpStatus: response.status });

@@ -96,6 +96,8 @@ function startProxy(platform, root, { installer, installerFactory, listen = "suc
         ...options, home: root, env: {}, fetchImpl: async () => new Response(null, { status: 503 }) }) };
       if (name === "../lib/pi-client-config") return { createPiClientConfig: (options) => nativeRequire(name).createPiClientConfig({
         ...options, home: root, env: {} }) };
+      if (name === "../lib/codex-client-config") return { createCodexClientConfig: (options) => nativeRequire(name).createCodexClientConfig({
+        ...options, home: fs.realpathSync(root), env: {} }) };
       if (name === "../lib/auth-server") return { createAuthRouter: (options) => {
         calls.authSetup = options.setup;
         calls.onCredentialsChanged = options.onCredentialsChanged;
@@ -134,11 +136,17 @@ test("startup refreshes managed client catalogs only after listening", async (t)
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const { createOpenCodeConfig } = require("../lib/opencode-config");
   const { createPiClientConfig } = require("../lib/pi-client-config");
+  const { createCodexClientConfig } = require("../lib/codex-client-config");
   const openCode = createOpenCodeConfig({ home: root, env: {}, port: 8082,
     listModels: async () => [{ id: "gpt-old" }] });
   const pi = createPiClientConfig({ home: root, env: {}, port: 8082, provider: "claude-proxy", listModels: openCode.listPiModels });
+  const codex = createCodexClientConfig({ home: root, env: {}, port: 8082, listModels: openCode.listPiModels });
+  await codex.configure();
   await openCode.configure(true);
   await pi.configure("models", true);
+  const codexFile = path.join(root, ".codex", "claude-proxy", "gateway-models.json");
+  const codexConfig = path.join(root, ".codex", "config.toml");
+  const configBefore = fs.readFileSync(codexConfig);
   const openFile = path.join(root, ".config", "opencode", "opencode.jsonc");
   const piFile = path.join(root, ".pi", "agent", "models.json");
   const mcpFile = path.join(root, ".pi", "agent", "mcp.json");
@@ -146,10 +154,13 @@ test("startup refreshes managed client catalogs only after listening", async (t)
   await tick();
   assert.match(fs.readFileSync(openFile, "utf8"), /gpt-old/);
   assert.match(fs.readFileSync(piFile, "utf8"), /gpt-old/);
+  assert.match(fs.readFileSync(codexFile, "utf8"), /gpt-old/);
   server.listenCallback();
   await tick();
   assert.match(fs.readFileSync(openFile, "utf8"), /gpt-new/);
   assert.match(fs.readFileSync(piFile, "utf8"), /gpt-new/);
+  assert.match(fs.readFileSync(codexFile, "utf8"), /gpt-new/);
+  assert.deepEqual(fs.readFileSync(codexConfig), configBefore);
   assert.equal(fs.existsSync(mcpFile), false);
   assert.equal(calls.models.filter((options) => options?.requireComplete).length, 1);
   assert.equal(calls.models.find((options) => options?.requireComplete).forceRefresh, false);

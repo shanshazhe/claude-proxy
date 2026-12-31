@@ -1242,3 +1242,87 @@ test("Logout appears only for a configured ChatGPT or Copilot login and clears i
   assert.equal(chatgptLogout.hidden, true);
   assert.equal(page.element("chatgpt-status").textContent, "Logged out of ChatGPT. Saved credentials were removed.");
 });
+
+test("Codex MCP controls send separate registration requests", async () => {
+  const page = pageHarness(async () => [], { requestImpl: async (url, options) => {
+    if (options.method === "POST") return response({ state: "installed", gatewayEnabled: false });
+    return response({ state: "absent" });
+  } });
+  page.element("tab-codex").listeners.click();
+  await new Promise((resolve) => setImmediate(resolve));
+  for (const id of ["codex-peer", "codex-web-access"]) {
+    const toggle = page.element(`${id}-enabled`);
+    assert.equal(toggle.disabled, false);
+    toggle.checked = true;
+    await toggle.listeners.change();
+    assert.match(page.element(`${id}-status`).textContent, /Registered in Codex/);
+  }
+  assert.match(page.element("codex-peer-status").textContent, /Turn on Peer Consult in Settings/);
+  const posts = page.requests.filter(({ options }) => options.method === "POST");
+  assert.deepEqual(posts.map(({ url, options }) => [new URL(url).pathname, options.body]), [
+    ["/api/auth/codex/peer-consult/configure", '{"enabled":true}'],
+    ["/api/auth/codex/web-access/configure", '{"enabled":true}']
+  ]);
+});
+
+test("Edited Codex Peer Consult stays checked until removal is confirmed", async () => {
+  const removalToken = "a".repeat(64);
+  const page = pageHarness(async () => [], { requestImpl: async (url, options) => {
+    if (new URL(url).pathname === "/api/auth/codex/peer-consult") return response({ state: "edited", removalToken });
+    if (options.method === "POST") return response({ state: "absent", backup: ".codex-mcp-fixture.bak/config.toml" });
+    return response({ state: "absent" });
+  } });
+  page.element("tab-codex").listeners.click();
+  await new Promise((resolve) => setImmediate(resolve));
+  const toggle = page.element("codex-peer-enabled");
+  assert.equal(toggle.disabled, false);
+  assert.equal(toggle.checked, true);
+  page.window.confirm = () => false;
+  toggle.checked = false;
+  await toggle.listeners.change();
+  assert.equal(toggle.checked, true);
+  assert.ok(!page.requests.some(({ options }) => options.method === "POST"));
+  page.window.confirm = (message) => message.includes("approvals");
+  toggle.checked = false;
+  await toggle.listeners.change();
+  assert.equal(toggle.checked, false);
+  const post = page.requests.find(({ options }) => options.method === "POST");
+  assert.equal(new URL(post.url).pathname, "/api/auth/codex/peer-consult/configure");
+  assert.deepEqual(JSON.parse(post.options.body), { enabled: false, removalToken });
+  assert.match(page.element("codex-peer-status").textContent, /Backup.*config\.toml/);
+});
+
+test("Codex Configure shows the plain command and Remove Config restores defaults", async () => {
+  let installed = false;
+  const command = "codex";
+  const page = pageHarness(async () => [], { requestImpl: async (url, options) => {
+    const route = new URL(url).pathname;
+    if (route === "/api/auth/codex/configure") {
+      assert.equal(options.method, "POST");
+      assert.equal(options.body, "{}");
+      installed = true;
+      return response({ state: "installed", command, changed: true });
+    }
+    if (route === "/api/auth/codex/remove") {
+      assert.equal(options.method, "POST");
+      assert.equal(options.body, "{}");
+      installed = false;
+      return response({ state: "absent", changed: true });
+    }
+    if (route === "/api/auth/codex") return response(installed ? { state: "installed", command } : { state: "absent" });
+    return response({});
+  } });
+  page.element("tab-codex").listeners.click();
+  await new Promise((resolve) => setImmediate(resolve));
+  const remove = page.element("codex-remove");
+  const launch = page.element("codex-command");
+  assert.equal(remove.disabled, true);
+  await page.element("codex-configure").listeners.click();
+  assert.equal(remove.disabled, false);
+  assert.equal(launch.textContent, command);
+  await remove.listeners.click();
+  assert.equal(remove.disabled, true);
+  assert.equal(page.element("codex-configure").disabled, false);
+  assert.equal(launch.textContent, "");
+  assert.match(page.element("codex-status").textContent, /sessions, and history were kept/);
+});

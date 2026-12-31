@@ -83,6 +83,70 @@ test("manual client model refresh uses the guarded empty-object POST", async (t)
   assert.equal(calls, 1);
 });
 
+test("Codex configuration is read-only until a guarded empty-object POST", async (t) => {
+  let configured = false;
+  const route = "/api/auth/codex";
+  const command = "codex";
+  const { port, api } = await fixture(t, { codexClient: {
+    getStatus: () => ({ state: configured ? "installed" : "absent", private: "not returned" }),
+    configure: () => { configured = true; return { state: "installed", changed: true }; },
+    remove: () => { configured = false; return { state: "absent", changed: true }; }
+  } });
+  assert.equal((await request(port, route)).status, 403);
+  assert.deepEqual(JSON.parse((await api(route)).text), { state: "absent" });
+  assert.equal((await api(`${route}/configure`, { method: "POST", body: "{}", headers: { Origin: "http://elsewhere.test" } })).status, 403);
+  assert.equal((await api(`${route}/configure`, { method: "POST", body: '{"path":"/elsewhere"}' })).status, 400);
+  assert.equal(configured, false);
+  assert.deepEqual(JSON.parse((await api(`${route}/configure`, { method: "POST", body: "{}" })).text), { state: "installed", command, changed: true });
+  const remove = `${route}/remove`;
+  assert.equal((await request(port, remove, { method: "POST", body: "{}" })).status, 403);
+  assert.equal((await api(remove)).status, 405);
+  assert.equal((await api(remove, { method: "POST", body: "{}", headers: { Origin: "http://elsewhere.test" } })).status, 403);
+  assert.equal((await api(remove, { method: "POST", body: '{"path":"/elsewhere"}' })).status, 400);
+  assert.equal(configured, true);
+  assert.deepEqual(JSON.parse((await api(remove, { method: "POST", body: "{}" })).text), { state: "absent", changed: true });
+  assert.deepEqual(JSON.parse((await api(route)).text), { state: "absent" });
+});
+
+test("Codex MCP endpoints guard and separate the two registrations", async (t) => {
+  const operations = [];
+  const { port, api } = await fixture(t, { codexMcp: {
+    getStatus: () => ({ state: "absent", gatewayEnabled: false }),
+    configure: (kind, enabled) => { operations.push([kind, enabled]); return { state: enabled ? "installed" : "absent", changed: true }; }
+  } });
+  const peer = "/api/auth/codex/peer-consult";
+  const web = "/api/auth/codex/web-access";
+  const post = (route, body, headers) => api(`${route}/configure`, { method: "POST", body: JSON.stringify(body), headers });
+  assert.equal((await request(port, peer)).status, 403);
+  assert.deepEqual(JSON.parse((await api(peer)).text), { state: "absent", gatewayEnabled: false });
+  assert.equal((await post(web, { enabled: true }, { Origin: "http://other.test" })).status, 403);
+  assert.equal((await post(peer, { enabled: true, path: "other" })).status, 400);
+  assert.deepEqual(operations, []);
+  assert.deepEqual(JSON.parse((await post(peer, { enabled: true })).text), { state: "installed", gatewayEnabled: false, changed: true });
+  assert.deepEqual(JSON.parse((await post(web, { enabled: false })).text), { state: "absent", changed: true });
+  assert.deepEqual(operations, [["peer-consult", true], ["web-access", false]]);
+});
+
+test("Edited Codex Peer Consult confirmation is accepted only for removal", async (t) => {
+  const removalToken = "a".repeat(64);
+  const backup = ".codex-mcp-12345678-1234-1234-1234-123456789abc.bak";
+  const operations = [];
+  const { api } = await fixture(t, { codexMcp: {
+    getStatus: () => ({ state: "edited", removalToken, private: "must not be exposed" }),
+    configure: (...args) => { operations.push(args); return { state: "absent", changed: true, backup }; }
+  } });
+  const peer = "/api/auth/codex/peer-consult";
+  const post = (route, body) => api(`${route}/configure`, { method: "POST", body: JSON.stringify(body) });
+  assert.deepEqual(JSON.parse((await api(peer)).text), { state: "edited", gatewayEnabled: false, removalToken });
+  assert.equal((await post(peer, { enabled: true, removalToken })).status, 400);
+  assert.equal((await post(peer, { enabled: false, removalToken: "bad" })).status, 400);
+  assert.equal((await post("/api/auth/codex/web-access", { enabled: false, removalToken })).status, 400);
+  assert.deepEqual(JSON.parse((await post(peer, { enabled: false, removalToken })).text), {
+    state: "absent", gatewayEnabled: false, changed: true, backup: `${backup}/config.toml`
+  });
+  assert.deepEqual(operations, [["peer-consult", false, removalToken]]);
+});
+
 test("Pi settings require guarded local requests and expose only client configuration state", async (t) => {
   const calls = [];
   const state = { directory: "/fixture/agent", models: "absent", peer: "absent", web: "absent", gatewayEnabled: false };

@@ -1,13 +1,14 @@
 const http = require("http");
+const { createHash } = require("node:crypto");
 const { countTokens, getModelCapabilities } = require("../lib/pi-capabilities");
-const { getGatewayModel, resolveGatewayModel } = require("../lib/pi-registry");
+const { getGatewayModel, resolveGatewayModel, nativeId } = require("../lib/pi-registry");
 const { isReplayCarrier } = require("../lib/responses-replay");
 const fs = require("fs");
 const path = require("path");
 
 const { requestPiModel } = require("../lib/pi-model");
 const { withClientSafeguardResults } = require("../lib/mock-safeguards");
-const { selectModel, catalogModelId, toGatewayModels } = require("../lib/model-routing");
+const { selectModel, catalogModelId, toGatewayModels, isResponsesDescriptor } = require("../lib/model-routing");
 const { createModelDiscovery } = require("../lib/model-discovery");
 const { ARK_PROVIDER, isArkModelId } = require("../lib/key-providers");
 const { ArkCatalogError, arkRoute, createArkCatalog } = require("../lib/ark-catalog");
@@ -20,6 +21,10 @@ const { defaultStore: credentialStore } = require("../lib/credential-store");
 const { createAuthRouter } = require("../lib/auth-server");
 const { createOpenCodeConfig } = require("../lib/opencode-config");
 const { createPiClientConfig } = require("../lib/pi-client-config");
+const { createCodexClientConfig } = require("../lib/codex-client-config");
+const { createCodexMcpConfig } = require("../lib/codex-mcp-config");
+const { convertCodexRequest, createResponse: createCodexResponse, codexUpstreamError } = require("../lib/codex-responses");
+const { toMessagesBody, createPiResponseAdapter } = require("../lib/codex-messages");
 const { createOpenCodeWebAccess } = require("../lib/opencode-web-access");
 const { createClaudeSetup, getClaudeConfigRoot } = require("../lib/claude-setup");
 const { createMacosService } = require("../lib/macos-service");
@@ -54,7 +59,7 @@ const arkCatalog = createArkCatalog({ store: credentialStore,
   getKey: () => readProviderApiKey(ARK_PROVIDER, { store: credentialStore }),
   onWarning: (message) => logWarn("ark-models", message) });
 
-function isLocalArkRequest(req) {
+function isLocalNonBrowserRequest(req) {
   const { headers, socket } = req;
   const port = socket?.localPort;
   return ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(socket?.remoteAddress) &&
@@ -740,6 +745,91 @@ async function answerWebSearch(anthropicBody, search, model, requestId, res, cap
   }
 }
 
+// Codex speaks Responses SSE locally; all upstreams still use the existing Pi transports.
+async function handleCodexRequest(req, res, requestId, pathname) {
+  const json = (status, body) => {
+    res.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+    res.end(JSON.stringify(body));
+  };
+  const error = (status, message) => json(status, { error: { type: "invalid_request_error", message } });
+  if (!isLocalNonBrowserRequest(req)) {
+    req.resume();
+    return error(403, "Codex Responses is available only to local non-browser clients");
+  }
+  if (req.method !== "POST" || pathname !== "/v1/responses") {
+    req.resume();
+    return error(404, "Only POST /v1/responses is supported");
+  }
+  if (!/^application\/json(?:\s*;|\s*$)/i.test(req.headers["content-type"] || "")) {
+    req.resume();
+    return error(415, "Expected application/json");
+  }
+  const control = {};
+  const onClose = () => { if (!res.writableFinished) control.abort?.("Codex client disconnected", 499); };
+  res.on("close", onClose);
+  let handler, stopKeepAlive = () => {};
+  try {
+    const chunks = [];
+    let size = 0;
+    for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+      size += chunk.length;
+      if (size > MAX_REQUEST_BODY_BYTES) { req.resume(); return error(413, "Request body is too large"); }
+      chunks.push(chunk);
+    }
+    let body;
+    try { body = JSON.parse(Buffer.concat(chunks, size)); } catch (_) { return error(400, "Malformed JSON"); }
+    const normalized = convertCodexRequest(body);
+    const id = nativeId(normalized.model);
+    let route;
+    if (isArkRouteId(id)) {
+      const endpoint = id.slice(ARK_PROVIDER.length + 1);
+      if (!isArkModelId(endpoint)) return error(400, "Invalid Ark model or endpoint ID");
+      route = arkRoute(endpoint);
+    } else {
+      route = await resolveGatewayModel(id, getAvailableModels);
+    }
+    if (res.destroyed) return;
+    if (!route?.api) return error(400, "Unsupported gateway model");
+    const messages = toMessagesBody(normalized, { toolsSupported: route.owned_by !== ARK_PROVIDER });
+    messages.model = route.id;
+    const cacheKey = (typeof body.prompt_cache_key === "string" && body.prompt_cache_key) || req.headers["session-id"];
+    if (isResponsesDescriptor(route) && process.env.OPENAI_PROMPT_CACHE !== "0" && typeof cacheKey === "string" && cacheKey) {
+      messages.prompt_cache_key = "codex-" + createHash("sha256").update(cacheKey).digest("hex").slice(0, 48);
+    }
+    const streaming = normalized.stream;
+    const nvidiaReasoning = route.owned_by === "nvidia" && route.api === "openai-completions";
+    handler = createCodexResponse(normalized, streaming ? (event) => writeSseEvent(res, event.type, event) : null, { nvidiaReasoning });
+    if (streaming) {
+      res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", "X-Accel-Buffering": "no" });
+      await handler.start();
+      if (res.destroyed) return;
+      stopKeepAlive = startSseKeepAlive(res, requestId);
+    }
+    const adapter = createPiResponseAdapter(normalized, route, handler);
+    const result = await requestPiModel(messages, { ...adapter.options, route, control,
+      getNvidiaImageInput: (row) => openCode.getNvidiaImageInput(row, piClient.hasSavedImageInput),
+      onCacheUsage: (usage) => recordCacheUsage(requestId, "Prompt cache usage", usage) });
+    if (res.destroyed || res.writableEnded) return;
+    await adapter.finish(result);
+    if (streaming) await endWithBackpressure(res);
+    else json(200, handler.response());
+  } catch (cause) {
+    if (res.destroyed || res.writableEnded) return;
+    if (!handler && cause?.status === 400) return error(400, cause.message);
+    const failure = codexUpstreamError(cause);
+    if (!res.headersSent) json(failure.status, { error: failure.error });
+    else {
+      try {
+        await handler.fail(failure.error);
+        await endWithBackpressure(res);
+      } catch (_) { res.destroy(); }
+    }
+  } finally {
+    stopKeepAlive();
+    res.off("close", onClose);
+  }
+}
+
 const macosService = createMacosService({ proxyPath: __filename, port: PORT, onHandoff: shutdownProxy });
 const projectMemoryInstaller = createProjectMemoryInstaller({ configRoot: getClaudeConfigRoot() });
 const claudeLauncherInstaller = createClaudeLauncherInstaller({ store: credentialStore });
@@ -763,13 +853,17 @@ const requestSnapshots = createRequestSnapshots({ onError: (error) => logWarn("s
 const piClient = createPiClientConfig({ provider: "claude-proxy", port: PORT,
   listModels: openCode.listPiModels, webAccess: clientWebAccess,
   isPeerEnabled: () => onlineSummary.getStatus().consultPeer === true });
+const codexClient = createCodexClientConfig({ port: PORT, listModels: (previous, load) =>
+  openCode.listPiModels(previous, load || (() => openCode.loadClientCatalog({ requireComplete: true, forceRefresh: true }))) });
+const codexMcp = createCodexMcpConfig({ port: PORT, webAccess: clientWebAccess,
+  isPeerEnabled: () => onlineSummary.getStatus().consultPeer === true });
 let pendingClientRefresh;
 function refreshClientModels({ forceRefresh = false } = {}) {
   const previous = pendingClientRefresh;
   if (previous && (!forceRefresh || previous.forceRefresh)) return previous.promise;
   const pending = { forceRefresh };
   const run = async () => {
-    if (shutdownStarted) return { pi: "skipped", openCode: "skipped" };
+    if (shutdownStarted) return { pi: "skipped", openCode: "skipped", codex: "skipped" };
     let catalog, catalogError;
     const load = () => catalog ||= openCode.loadClientCatalog({ requireComplete: true, forceRefresh }).then((snapshot) => ({
       ...snapshot, assertCurrent() {
@@ -783,8 +877,8 @@ function refreshClientModels({ forceRefresh = false } = {}) {
         return result === null ? "skipped" : result.changed ? "updated" : "unchanged";
       } catch (_) { return "failed"; }
     };
-    const [pi, openCodeResult] = await Promise.all([refresh(piClient), refresh(openCode)]);
-    return { pi, openCode: openCodeResult, ...(catalogError && { catalogError }) };
+    const [pi, openCodeResult, codex] = await Promise.all([refresh(piClient), refresh(openCode), refresh(codexClient)]);
+    return { pi, openCode: openCodeResult, codex, ...(catalogError && { catalogError }) };
   };
   pending.promise = (previous ? previous.promise.then(run, run) : run())
     .finally(() => { if (pendingClientRefresh === pending) pendingClientRefresh = null; });
@@ -793,6 +887,8 @@ function refreshClientModels({ forceRefresh = false } = {}) {
 }
 const authRouter = createAuthRouter({
   piClient,
+  codexClient,
+  codexMcp,
   refreshClientModels: () => refreshClientModels({ forceRefresh: true }),
   port: PORT,
   openCode,
@@ -854,6 +950,14 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  let requestUrl;
+  try { requestUrl = new URL(req.url, "http://localhost"); }
+  catch (_) { req.resume(); sendJsonError(res, 400, "Invalid request URL"); return; }
+  if (requestUrl.pathname === "/v1/responses" || requestUrl.pathname.startsWith("/v1/responses/")) {
+    await handleCodexRequest(req, res, requestId, requestUrl.pathname);
+    return;
+  }
+
   // Handle CORS
   res.setHeader("Access-Control-Allow-Origin", "*");
   res.setHeader("Access-Control-Allow-Methods", "POST, GET, OPTIONS");
@@ -878,12 +982,11 @@ const server = http.createServer(async (req, res) => {
   }
 
   // Handle /v1/models; startup capacity queries never initiate other providers.
-  const requestUrl = new URL(req.url, "http://localhost");
   if (requestUrl.pathname === "/v1/models" && req.method === "GET") {
     res.writeHead(200, { "Content-Type": "application/json" });
     const waitForRefresh = requestUrl.searchParams.get("wait_for_refresh") === "true";
     const catalog = requestUrl.searchParams.get("provider") === "gpt" ? await getGptModels({ waitForRefresh })
-      : await withArkModels({ waitForRefresh }, isLocalArkRequest(req));
+      : await withArkModels({ waitForRefresh }, isLocalNonBrowserRequest(req));
     res.end(JSON.stringify(toGatewayModels(catalog)));
     return;
   }
@@ -946,7 +1049,7 @@ const server = http.createServer(async (req, res) => {
         let route;
         if (isArkRouteId(model)) {
           res.removeHeader("Access-Control-Allow-Origin");
-          if (!isLocalArkRequest(req)) { sendJsonError(res, 403, "Volcengine Ark is only available to local non-browser clients."); return; }
+          if (!isLocalNonBrowserRequest(req)) { sendJsonError(res, 403, "Volcengine Ark is only available to local non-browser clients."); return; }
           const id = model.slice(ARK_PROVIDER.length + 1);
           if (!isArkModelId(id)) { sendJsonError(res, 400, "Invalid Ark model or endpoint ID."); return; }
           route = arkRoute(id);
@@ -1068,8 +1171,8 @@ server.listen(PORT, "127.0.0.1", () => {
   console.log(`claude-proxy running on http://127.0.0.1:${PORT}`);
   console.log(`本地登录页面：http://127.0.0.1:${PORT}/login`);
   console.log(`凭据存储目录：${credentialStore.directory}`);
-  void refreshClientModels().then(({ pi, openCode }) => {
-    logEvent("client-models", "Startup client model refresh", { pi, openCode });
+  void refreshClientModels().then(({ pi, openCode, codex }) => {
+    logEvent("client-models", "Startup client model refresh", { pi, openCode, codex });
   });
   // 已登录 GPT 时异步探测并保存最大容量；未登录跳过，失败保留旧值，重启后重试。
   claudeSetup.syncGptContextCapacity().then((result) => {

@@ -12,7 +12,7 @@ const { claudeEvents, claudeSse } = require("./helpers/claude-fixture");
 
 for (const platform of ["mac", "windows"]) {
   test(`${platform} isolated HTTP gateway covers both providers, protected setup and read-only startup`, async (t) => {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), "proxy-e2e-"));
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "proxy-e2e-")));
     const store = createCredentialStore({ directory: path.join(root, "store") });
     const configRoot = path.join(root, "config");
     fs.mkdirSync(configRoot);
@@ -85,6 +85,17 @@ for (const platform of ["mac", "windows"]) {
       if (claudeFailure === "incomplete") events.pop();
       return claudeSse(events, { "anthropic-ratelimit-requests-remaining": "9" });
     };
+    const nvidiaFetch = async (url, options) => {
+      const payload = JSON.parse(options.body);
+      upstream.push({ url, payload });
+      const frames = [
+        { choices: [{ index: 0, delta: { reasoning_content: "visible NVIDIA reasoning" }, finish_reason: null }] },
+        { choices: [{ index: 0, delta: { content: "NVIDIA reply" }, finish_reason: "stop" }] },
+        { choices: [], usage: { prompt_tokens: 12, completion_tokens: 4, total_tokens: 16 } }
+      ];
+      return new Response(frames.map((event) => `data: ${JSON.stringify(event)}\n\n`).join("") + "data: [DONE]\n\n",
+        { headers: { "Content-Type": "text/event-stream" } });
+    };
     const { requestPiModel } = nativeRequire("../lib/pi-model");
     const copilot = nativeRequire("../lib/github-copilot");
     const setup = nativeRequire("../lib/claude-setup");
@@ -137,6 +148,12 @@ for (const platform of ["mac", "windows"]) {
           nativeRequire(name).createOpenCodeConfig({ ...options, home: root, env: {}, fetchImpl: async () => Response.json({
             nvidia: { id: "nvidia", api: "https://integrate.api.nvidia.com/v1", models: { "vendor/model-test": { id: "vendor/model-test", limit: { context: 200000 } } } }
           }) }) };
+        if (name === "../lib/codex-client-config") return { createCodexClientConfig: (options) =>
+          nativeRequire(name).createCodexClientConfig({ ...options, home: root, env: {} }) };
+        if (name === "../lib/codex-mcp-config") return { createCodexMcpConfig: (options) =>
+          nativeRequire(name).createCodexMcpConfig({ ...options, home: root, env: {} }) };
+        if (name === "../lib/pi-client-config") return { createPiClientConfig: (options) =>
+          nativeRequire(name).createPiClientConfig({ ...options, home: root, env: {} }) };
         if (name === "../lib/claude-setup") return { ...setup, getClaudeConfigRoot: () => configRoot,
           createClaudeSetup: (options) => setup.createClaudeSetup({ ...options, env: {}, configRoot,
             platform: platform === "windows" ? "win32" : "darwin",
@@ -156,7 +173,8 @@ for (const platform of ["mac", "windows"]) {
           createConsultPeerModelSettings: (options) => observations.createConsultPeerModelSettings({ ...options, configFile: path.join(root, "features.json") }),
           createConsultPeerSecondModelSettings: (options) => observations.createConsultPeerSecondModelSettings({ ...options, configFile: path.join(root, "features.json") }) };
         if (name === "../lib/pi-model") return { requestPiModel: (body, options) => requestPiModel(body, {
-          ...options, fetchImpl: body.model.startsWith("claude-") ? copilotFetch : openaiFetch,
+          ...options, apiKey: "mock-only", pace: async () => {},
+          fetchImpl: body.model.startsWith("claude-") ? copilotFetch : body.model === "vendor/model-test" ? nvidiaFetch : openaiFetch,
           loadAuth: async () => body.model.startsWith("claude-")
             ? { token: "mock-only", baseUrl: "https://mock.example" } : { kind: "api", token: "mock-only" } }) };
         if (name === "../lib/web-search") {
@@ -204,8 +222,8 @@ for (const platform of ["mac", "windows"]) {
     const base = `http://127.0.0.1:${port}`;
     assert.equal((await (await fetch(base + "/health")).json()).status, "ok");
     // /v1/consult 只接受本机、非浏览器的 JSON；功能关闭时直接回复，不调用模型、不写文件，也不带通配 CORS。
-    const consult = (headers, body = JSON.stringify({ session: "session-e2e-1", topic: "t", message: "m" })) => new Promise((resolve, reject) => {
-      const req = http.request({ hostname: "127.0.0.1", port, path: "/v1/consult", method: "POST",
+    const localPost = (pathname, headers, body) => new Promise((resolve, reject) => {
+      const req = http.request({ hostname: "127.0.0.1", port, path: pathname, method: "POST",
         headers: { "Content-Type": "application/json", ...headers } }, (res) => {
         let text = "";
         res.on("data", (chunk) => { text += chunk; });
@@ -214,6 +232,7 @@ for (const platform of ["mac", "windows"]) {
       req.on("error", reject);
       req.end(body);
     });
+    const consult = (headers, body = JSON.stringify({ session: "session-e2e-1", topic: "t", message: "m" })) => localPost("/v1/consult", headers, body);
     assert.equal((await consult({ Origin: "http://evil.test" })).status, 403);
     assert.equal((await consult({ "Sec-Fetch-Site": "cross-site" })).status, 403);
     assert.equal((await consult({ Host: "evil.test" })).status, 403);
@@ -471,6 +490,52 @@ for (const platform of ["mac", "windows"]) {
       assert.equal(body.content.find((b) => b.type === "web_search_tool_result").content[0].url, url);
     }
     assert.deepEqual(searchBackends, ["responses", "local", "responses"]);
+    const codexConfig = path.join(root, ".codex", "config.toml");
+    const codexApi = "/api/auth/codex";
+    const configureCodex = (route) => fetch(base + codexApi + route, { method: "POST", headers, body: "{}" });
+    assert.equal((await (await fetch(base + codexApi, { headers })).json()).state, "absent");
+    assert.equal(fs.existsSync(codexConfig), false);
+    const installed = await configureCodex("/configure");
+    assert.deepEqual(await installed.json(), { state: "installed", changed: true, command: "codex" });
+    assert.match(fs.readFileSync(codexConfig, "utf8"), /model_provider = "claude-proxy"/);
+    assert.match(fs.readFileSync(codexConfig, "utf8"), /show_raw_agent_reasoning = true/);
+    const codexCatalog = JSON.parse(fs.readFileSync(path.join(root, ".codex", "claude-proxy", "gateway-models.json"), "utf8"));
+    assert.deepEqual(codexCatalog.models.map(({ slug }) => slug), Object.keys(openCodeModels));
+    const refreshed = await fetch(base + "/api/auth/client-models/refresh", { method: "POST", headers, body: "{}" });
+    assert.equal((await refreshed.json()).codex, "unchanged");
+    assert.equal((await (await configureCodex("/remove")).json()).state, "absent");
+    assert.equal(fs.existsSync(codexConfig), false);
+
+    const responses = (body, headers = {}) => fetch(base + "/v1/responses", { method: "POST", headers: { "Content-Type": "application/json", ...headers },
+      body: JSON.stringify({ model: gpt, input: "Codex fixture", ...body }) });
+    const before = upstream.length;
+    for (const headers of [{ Origin: "https://example.test" }, { "Sec-Fetch-Site": "same-origin" }, { Host: "evil.example" }]) {
+      const blocked = await localPost("/v1/responses", headers, JSON.stringify({ model: gpt, input: "Codex fixture" }));
+      assert.equal(blocked.status, 403);
+      assert.equal(blocked.cors, undefined);
+    }
+    assert.equal((await fetch(base + "/v1/responses/compact", { method: "POST" })).status, 404);
+    assert.equal((await responses({ previous_response_id: "resp_old" })).status, 400);
+    assert.equal((await responses({ model: "unknown-model" })).status, 400);
+    assert.equal(upstream.length, before);
+    const json = await responses({ reasoning: { effort: "xhigh" }, prompt_cache_key: "test-session" });
+    const answer = await json.json();
+    assert.equal(json.status, 200, JSON.stringify(answer));
+    assert.equal(answer.output[0].content[0].text, "mock reply");
+    assert.deepEqual(upstream.at(-1).payload.reasoning, { effort: "xhigh" });
+    assert.match(upstream.at(-1).payload.prompt_cache_key, /^codex-[a-f0-9]{48}$/);
+    const sse = await responses({ model: "anthropic/vendor/model-test", stream: true, reasoning: { effort: "max" } });
+    assert.equal(sse.status, 200);
+    const frames = await sse.text();
+    assert.match(frames, /event: response.output_text.delta/);
+    assert.match(frames, /event: response.reasoning_text.delta/);
+    assert.match(frames, /event: response.completed/);
+    assert.equal(upstream.at(-1).payload.reasoning_effort, "max");
+    const copilotResponse = await responses({ model: "anthropic/claude-sonnet-test" });
+    const copilotAnswer = await copilotResponse.json();
+    assert.equal(copilotResponse.status, 200, JSON.stringify(copilotAnswer));
+    assert.equal(copilotAnswer.output[0].content[0].text, "native reply");
+    assert.doesNotMatch(JSON.stringify(copilotAnswer), /native thought|native-signature|native-redacted-data/);
     const directFetch = await fetch(base + "/v1/web-fetch", { method: "POST",
       headers: { "Content-Type": "application/json" }, body: '{"url":"https://example.test/"}' });
     assert.equal(directFetch.status, 404, "WebFetch stays a Claude Code client tool");
