@@ -115,7 +115,7 @@ test("successful saves keep the five newest private backups without touching unr
 
 test("OpenCode fills only missing NVIDIA context using exact matches in a public catalog", async (t) => {
   const rows = [
-    { id: "vendor/model", owned_by: "nvidia" }, { id: "vendor/known", context_window: 131072 },
+    { id: "vendor/model", owned_by: "nvidia" }, { id: "vendor/known", context_window: 64000 },
     { id: "vendor/no-match" }, { id: "vendor/wrong-id" }, { id: "vendor/bad-limit" },
     { id: "gpt-test" }, { id: "openrouter/vendor/model" }
   ];
@@ -139,20 +139,24 @@ test("OpenCode fills only missing NVIDIA context using exact matches in a public
   assert.deepEqual(Object.keys(requests[0].options).sort(), ["redirect", "signal"]);
   assert.equal(requests[0].options.redirect, "error");
   const models = JSON.parse(read(file)).provider[id].models;
-  assert.deepEqual(models["anthropic/vendor/model"].limit, { context: 1000000, output: 4096 });
-  assert.equal(models["anthropic/vendor/known"].limit.context, 131072);
+  assert.deepEqual(models["anthropic/vendor/model"].limit, { context: 1000000, output: 32000 });
+  assert.deepEqual(models["anthropic/vendor/known"].limit, { context: 64000, output: 32000 });
   for (const { id: modelId } of rows.slice(2)) assert.equal(models[catalogModelId(modelId)].limit.context, 32000);
   assert.equal(models["anthropic/vendor/not-routed"], undefined);
+  const { models: pi } = await config.listPiModels();
+  assert.equal(pi.find(({ id }) => id === "anthropic/vendor/model").maxTokens, 32000);
+  assert.equal(pi.find(({ id }) => id === "anthropic/vendor/no-match").maxTokens, 4096);
   assert.equal(await config.configure(true).then((result) => result.changed), false);
   assert.equal(requests.length, 1, "public metadata is cached briefly");
 });
 
 test("only missing NVIDIA context triggers a lookup and unavailable metadata leaves the fallback intact", async (t) => {
-  const rows = [{ id: "vendor/known", owned_by: "nvidia", context_window: 131072, input: ["text"] }, { id: "gpt-test" }];
+  const rows = [{ id: "vendor/known", owned_by: "nvidia", context_window: 63999, input: ["text"] }, { id: "gpt-test" }];
   let fetched = 0;
   const { config, file } = fixture(t, () => rows, { fetchImpl: async () => { fetched++; return new Response("invalid JSON"); } });
   await config.configure(true);
   assert.equal(fetched, 0);
+  assert.deepEqual(JSON.parse(read(file)).provider[id].models["anthropic/vendor/known"].limit, { context: 63999, output: 4096 });
   rows.push({ id: "vendor/unknown", owned_by: "nvidia" });
   await config.configure(true);
   assert.equal(fetched, 1);
