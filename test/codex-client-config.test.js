@@ -94,13 +94,17 @@ test("an old isolated registration is untouched, and a newly created main file c
   assert.equal(parse(read()).model_provider, undefined);
 });
 
-test("old main registrations preserve a manual reasoning preference until Configure takes ownership", async (t) => {
-  const { client, catalog, write, read } = fixture(t);
-  const original = "show_raw_agent_reasoning = false # manual setting\n";
+function oldRegistration(catalog, original) {
   const root = `model = "llama/test"\nmodel_provider = "${provider}"\nmodel_catalog_json = ${JSON.stringify(catalog)}\nweb_search = "disabled"\n`;
   const binding = `[model_providers.${provider}]\nname = "Claude Proxy"\nbase_url = "http://127.0.0.1:8082/v1"\nwire_api = "responses"\nsupports_websockets = false\nrequires_openai_auth = false\n`;
   const hash = createHash("sha256").update(JSON.stringify(["existing", root, binding, []])).digest("hex");
-  const old = `# gateway-codex existing ${hash}\n${root}# end gateway-codex\n${original}\n# gateway-codex provider\n${binding}# end gateway-codex provider\n`;
+  return `# gateway-codex existing ${hash}\n${root}# end gateway-codex\n${original}\n# gateway-codex provider\n${binding}# end gateway-codex provider\n`;
+}
+
+test("old main registrations preserve a manual reasoning preference until Configure takes ownership", async (t) => {
+  const { client, catalog, write, read } = fixture(t);
+  const original = "show_raw_agent_reasoning = false # manual setting\n";
+  const old = oldRegistration(catalog, original);
   write(old);
   assert.equal(client.getStatus().state, "installed");
   assert.equal((await client.refreshModels()).changed, true);
@@ -113,6 +117,67 @@ test("old main registrations preserve a manual reasoning preference until Config
   assert.equal(parse(read()).show_raw_agent_reasoning, true);
   assert.equal(client.remove().changed, true);
   assert.equal(read(), original);
+});
+
+test("legacy CLI writeback can be removed or upgraded using a matching private backup", async (t) => {
+  const { client, file, catalog, write, read } = fixture(t);
+  const original = "# keep this\n";
+  const old = oldRegistration(catalog, original);
+  const effort = 'model_reasoning_effort = "high" # Codex preference\n';
+  const withEffort = old.replace("# end gateway-codex\n", effort + "# end gateway-codex\n");
+  write(withEffort);
+  assert.equal(client.remove().changed, true); // The original model still verifies without the newly added effort line.
+  assert.equal(read(), effort + original);
+  const edited = withEffort.replace('model = "llama/test"', 'model = "gpt-test"');
+  write(edited);
+  assert.equal(client.getStatus().state, "conflict");
+  assert.throws(() => client.remove(), { code: "CODEX_CONFLICT" });
+  const backup = path.join(path.dirname(file), ".codex-mcp-01234567-89ab-4def-8123-0123456789ab.bak");
+  fs.mkdirSync(backup, { mode: 0o700 });
+  const copy = path.join(backup, "config.toml");
+  fs.writeFileSync(copy, old.replace('model = "llama/test"', 'model = "unverified"'));
+  assert.equal(client.getStatus().state, "conflict");
+  fs.writeFileSync(copy, old);
+  assert.equal(client.getStatus().state, "installed");
+  assert.equal(client.remove().changed, true);
+  assert.equal(read(), effort + original);
+
+  write(edited);
+  assert.equal((await client.configure()).changed, true);
+  const updated = read();
+  assert.match(updated, /^# gateway-codex v2 existing /);
+  assert.equal(parse(updated).model, "gpt-test");
+  assert.equal(parse(updated).model_reasoning_effort, "high");
+  assert.equal((await client.configure()).changed, false);
+  assert.equal(client.remove().changed, true);
+  assert.equal(read(), effort + original);
+});
+
+test("reconfigure replaces its settings after CLI model writeback without losing the effort", async (t) => {
+  const { client, write, read } = fixture(t);
+  const original = '\uFEFFmodel = "custom" # user model\r\n[projects.demo]\r\ntrust_level = "trusted"';
+  const effort = '"model_reasoning_effort" = "xhigh" # keep\r\n';
+  write(original);
+  await client.configure();
+  const edited = read().replace('model = "llama/test"', 'model = "gpt-test"')
+    .replace("# end gateway-codex\r\n", effort + "# end gateway-codex\r\n");
+  for (const unsafe of [edited.replace(effort, 'model_reasoning_effort = true\r\n'), edited.replace(effort, effort + 'verbosity = "low"\r\n'),
+    edited.replace("http://127.0.0.1:8082", "http://127.0.0.1:9090")]) {
+    write(unsafe);
+    assert.equal(client.getStatus().state, "conflict");
+    await assert.rejects(client.configure(), { code: "CODEX_CONFLICT" });
+    assert.equal(read(), unsafe);
+  }
+  write(edited);
+  assert.equal(client.getStatus().state, "installed");
+  assert.equal((await client.refreshModels()).changed, false);
+  assert.equal(read(), edited);
+  assert.equal((await client.configure()).changed, true);
+  assert.equal(parse(read().slice(1)).model, "gpt-test");
+  assert.equal(parse(read().slice(1)).model_reasoning_effort, "xhigh");
+  assert.equal((await client.configure()).changed, false);
+  assert.equal(client.remove().changed, true);
+  assert.equal(read(), "\uFEFF" + effort + original.slice(1));
 });
 
 test("model refresh changes only the catalog and Configure can select a new default", async (t) => {
