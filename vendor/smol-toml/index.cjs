@@ -648,12 +648,14 @@ function peekTable(key, table, meta, type) {
   }
   return [k, t, state.c];
 }
-function parse(toml, { maxDepth = 1e3, integersAsBigInt } = {}) {
+function parse(toml, { maxDepth = 1e3, integersAsBigInt, onStatement } = {}) {
   let res = {};
   let meta = {};
   let tbl = res;
   let m = meta;
   for (let ptr = skipVoid(toml, 0); ptr < toml.length; ) {
+    const start = ptr;
+    let table;
     if (toml[ptr] === "[") {
       let isTableArray = toml[++ptr] === "[";
       let k = parseKey(toml, ptr += +isTableArray, "]");
@@ -682,6 +684,7 @@ function parse(toml, { maxDepth = 1e3, integersAsBigInt } = {}) {
       m = p[2];
       tbl = p[1];
       ptr = k[1];
+      table = { keys: k[0], array: isTableArray };
     } else {
       let k = parseKey(toml, ptr);
       let p = peekTable(
@@ -708,6 +711,7 @@ function parse(toml, { maxDepth = 1e3, integersAsBigInt } = {}) {
         ptr
       });
     }
+    onStatement?.(start, ptr, table);
     ptr = skipVoid(toml, ptr);
   }
   return res;

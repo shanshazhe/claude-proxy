@@ -140,14 +140,28 @@ test("Codex removes an edited managed Peer Consult registration only with curren
   assert.equal((await manager.configure("peer-consult", true)).state, "installed");
 });
 
-test("Codex refuses an edited Peer Consult block containing unrelated configuration", async (t) => {
+test("Codex removes only the named MCP tables and preserves interleaved project and server settings", async (t) => {
   const { file, manager } = fixture(t);
+  const original = '# user configuration\r\nmodel = "gpt"';
+  fs.writeFileSync(file, original);
   await manager.configure("peer-consult", true);
-  const edited = fs.readFileSync(file, "utf8").replace("# end gateway-mcp consult-peer", '[mcp_servers.other]\ncommand = "other"\n# end gateway-mcp consult-peer');
+  await manager.configure("web-access", true);
+  const project = '[projects."/work/demo"]\r\ntrust_level = "trusted"\r\nnotes = """\r\n[mcp_servers.consult-peer]\r\n"""\r\n';
+  const approval = '[mcp_servers."consult-peer".tools.consult_peer]\r\napproval_mode = "approve"\r\n';
+  const other = '# keep this comment\r\n[mcp_servers."pi-web-access-extra"]\r\ncommand = "other"\r\n';
+  const edited = fs.readFileSync(file, "utf8")
+    .replace("# end gateway-mcp consult-peer", project + approval + "# end gateway-mcp consult-peer")
+    .replace("# end gateway-mcp pi-web-access\r\n", other + "# end gateway-mcp pi-web-access");
   fs.writeFileSync(file, edited);
-  assert.equal(manager.getStatus("peer-consult").state, "conflict");
-  await assert.rejects(manager.configure("peer-consult", false, "a".repeat(64)), { code: "CODEX_MCP_CONFLICT" });
-  assert.equal(fs.readFileSync(file, "utf8"), edited);
+  const peer = manager.getStatus("peer-consult");
+  assert.equal(peer.state, "edited");
+  assert.equal(manager.getStatus("web-access").state, "installed");
+  await assert.rejects(manager.configure("peer-consult", false), { code: "CODEX_MCP_CONFIRM_REMOVAL" });
+  assert.equal((await manager.configure("peer-consult", false, peer.removalToken)).state, "absent");
+  assert.equal((await manager.configure("web-access", false)).state, "absent");
+  assert.equal(fs.readFileSync(file, "utf8"), original + "\r\n" + project + "\r\n" + other);
+  assert.equal((await manager.configure("peer-consult", true)).state, "installed");
+  assert.equal((await manager.configure("web-access", true)).state, "installed");
 });
 
 test("Codex refuses manual, edited, and symlink registrations", async (t) => {

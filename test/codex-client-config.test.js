@@ -180,6 +180,30 @@ test("reconfigure replaces its settings after CLI model writeback without losing
   assert.equal(read(), "\uFEFF" + effort + original.slice(1));
 });
 
+test("Configure and Remove keep foreign tables from a provider block ending at EOF", async (t) => {
+  const { client, options, write, read, file } = fixture(t);
+  const original = 'model = "original"';
+  write(original);
+  const mcp = createCodexMcpConfig(options);
+  await mcp.configure("peer-consult", true);
+  const before = read();
+  await client.configure();
+  const foreign = '[model_providers."claude-proxy-custom"]\nname = "Custom"\n[[plugins.records]]\nname = "Keep"\n';
+  const overlapped = read().replace("# end gateway-codex provider\n", foreign + "# end gateway-codex provider");
+  write(overlapped);
+  assert.equal(client.getStatus().state, "installed");
+  assert.equal((await client.refreshModels()).changed, false);
+  assert.equal(read(), overlapped);
+  assert.equal((await client.configure()).changed, true);
+  assert.equal(mcp.getStatus("peer-consult").state, "installed");
+  assert.equal(client.remove().changed, true);
+  assert.equal(read(), before + "\n" + foreign);
+  write(overlapped);
+  assert.equal(client.remove().changed, true);
+  assert.equal(read(), before + "\n" + foreign);
+  assert.ok(fs.readdirSync(path.dirname(file)).some((name) => name.endsWith(".bak")));
+});
+
 test("model refresh changes only the catalog and Configure can select a new default", async (t) => {
   const { client, catalog, read, setModels } = fixture(t);
   await client.configure();
