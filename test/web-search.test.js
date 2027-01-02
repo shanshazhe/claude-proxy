@@ -6,7 +6,7 @@ setGatewayModels([
   { id: "claude-opus-5.5", api: "anthropic-messages", owned_by: "github-copilot" }
 ]);
 const assert = require("node:assert/strict");
-const { parseWebSearchRequest, runWebSearch, toAnthropicContent, toAnthropicMessage, toAnthropicEvents } = require("../lib/web-search");
+const { parseWebSearchRequest, resolveWebSearchTarget, runWebSearch, toAnthropicContent, toAnthropicMessage, toAnthropicEvents } = require("../lib/web-search");
 
 const tool = (fields = {}) => ({ type: "web_search_20250305", name: "web_search", max_uses: 8, ...fields });
 const request = (fields = {}, extra = {}) => ({ model: "gpt-5.4", messages: [{ role: "user", content: "Perform a web search for the query: q" }],
@@ -84,6 +84,7 @@ test("operation capabilities follow catalog metadata rather than model names", a
   assert.deepEqual(resolve({ api: "anthropic-messages", owned_by: "github-copilot" }), { count: "native", search: "web-access" });
   assert.deepEqual(resolve({ api: "openai-responses", owned_by: "openai" }), { count: "estimate", search: "responses" });
   assert.deepEqual(resolve({ api: "openai-responses", owned_by: "github-copilot" }), { count: "estimate", search: "copilot-responses" });
+  assert.deepEqual(resolve({ api: "openai-completions", owned_by: "github-copilot" }), { count: "estimate", search: "web-access" });
   assert.deepEqual(resolve({ api: "other", owned_by: "openai" }), { count: null, search: null });
   let output;
   let headers;
@@ -195,8 +196,31 @@ test("Copilot /responses sessions search through Copilot's newest Luna with the 
   assert.equal(typeof seen[0].options.loadAuth, "function");
   assert.equal(seen[0].payload.max_tool_calls, 8);
   assert.deepEqual([result.model, result.authKind, result.hits], ["gpt-6-luna", "copilot", 0]);
-  await assert.rejects(runWebSearch({ model: "catalog-responses-model" }, parseWebSearchRequest(request()), { capabilities,
-    requestGptImpl: impl, listCopilotModels: async () => ["claude-opus-5.5"] }), /No Copilot GPT model/);
+});
+
+test("Copilot Responses without Luna fall back locally using the same target the caller authorized", async () => {
+  const body = request({ allowed_domains: ["nodejs.org"] }, { model: "github-copilot/grok-4.7" });
+  const capabilities = getModelCapabilities(body.model, () => ({ api: "openai-responses", owned_by: "github-copilot" }));
+  const target = await resolveWebSearchTarget(body.model, capabilities, { listCopilotModels: async () => ["grok-4.7", "gpt-6.1-sol"] });
+  assert.deepEqual(target, { search: "web-access", model: body.model });
+  const result = await runWebSearch(body, parseWebSearchRequest(body), { target, localBackend: { directory: "test" },
+    listCopilotModels: () => assert.fail("must not reselect after authorization"),
+    requestGptImpl: () => assert.fail("local fallback must not call Copilot"),
+    localSearch: async (_backend, args) => {
+      assert.deepEqual(args, { query: "q", numResults: 15, domainFilter: ["nodejs.org"] });
+      return { results: [{ url: "https://nodejs.org/", title: "Node.js" }, { url: "https://example.com/" }] };
+    } });
+  assert.deepEqual([result.model, result.authKind, result.hits], [body.model, "web-access", 1]);
+});
+
+test("catalog failures and native Copilot search errors do not trigger local fallback", async () => {
+  const body = request({}, { model: "github-copilot/gpt-6-luna" });
+  const capabilities = getModelCapabilities(body.model, () => ({ api: "openai-responses", owned_by: "github-copilot" }));
+  const localSearch = () => assert.fail("must not search locally on a provider failure");
+  await assert.rejects(runWebSearch(body, parseWebSearchRequest(body), { capabilities, localBackend: {}, localSearch,
+    listCopilotModels: async () => { throw new Error("catalog offline"); }, requestGptImpl: () => assert.fail("no model selected") }), /catalog offline/);
+  await assert.rejects(runWebSearch(body, parseWebSearchRequest(body), { capabilities, localBackend: {}, localSearch,
+    listCopilotModels: async () => ["gpt-6-luna"], requestGptImpl: async () => { throw new Error("search offline"); } }), /search offline/);
 });
 
 test("a search beyond max_uses aborts upstream and is reported as max_uses_exceeded", async () => {

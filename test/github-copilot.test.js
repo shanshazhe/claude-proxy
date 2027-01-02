@@ -227,18 +227,32 @@ test("Copilot infers initiator and vision from Anthropic tool results", () => {
   assert.equal(headers["Copilot-Vision-Request"], "true");
 });
 
-test("Copilot catalog respects picker, policy, tools and Anthropic endpoints", async () => {
+test("Copilot catalog respects picker, policy, tool support and chat endpoints", async () => {
   const data = [
-    { id: "claude-ok", model_picker_enabled: true, supported_endpoints: ["/v1/messages"] },
+    { id: "claude-ok", model_picker_enabled: true, supported_endpoints: ["/responses", "/v1/messages"] },
     { id: "claude-disabled", model_picker_enabled: true, policy: { state: "disabled" } },
     { id: "claude-hidden", supported_endpoints: ["/v1/messages"], model_picker_enabled: false, policy: { state: "enabled" } },
-    { id: "claude-no-tools", model_picker_enabled: true, capabilities: { supports: { tool_calls: false } } },
-    { id: "claude-completions", model_picker_enabled: true, supported_endpoints: ["/chat/completions"] },
-    { id: "gpt-6", model_picker_enabled: true }
+    { id: "claude-no-tools", model_picker_enabled: true, supported_endpoints: ["/v1/messages"], capabilities: { supports: { tool_calls: false } } },
+    { id: "gpt-fixture", model_picker_enabled: true, supported_endpoints: ["/chat/completions", "/responses"], capabilities: { type: "chat" } },
+    { id: "gemini-fixture", model_picker_enabled: true, supported_endpoints: ["/chat/completions"], capabilities: { supports: { vision: false } } },
+    { id: "gemini-3.8-flash", model_picker_enabled: true },
+    { id: "gpt-6-luna", model_picker_enabled: true },
+    { id: "gpt-6-sol", model_picker_enabled: true, supported_endpoints: [] },
+    { id: "classifier", model_picker_enabled: true, supported_endpoints: ["/responses"], capabilities: { type: "decisions" } },
+    { id: "embedding", model_picker_enabled: true, supported_endpoints: ["/embeddings"] },
+    { id: "unrecognized", model_picker_enabled: true }
   ];
-  const models = await discoverCopilotModels({ loadAuth, fetchImpl: async () => new Response(JSON.stringify({ data })) });
-  assert.deepEqual(models.map((m) => m.id), ["claude-ok"]);
-  assert.equal(models[0].owned_by, "github-copilot");
+  const models = await discoverCopilotModels({ loadAuth, fetchImpl: async () => Response.json({ data }) });
+  assert.deepEqual(models.map(({ id, upstream_id, api }) => [id, upstream_id, api]), [
+    ["claude-ok", undefined, "anthropic-messages"],
+    ["github-copilot/gpt-fixture", "gpt-fixture", "openai-responses"],
+    ["github-copilot/gemini-fixture", "gemini-fixture", "openai-completions"],
+    ["github-copilot/gemini-3.8-flash", "gemini-3.8-flash", "openai-completions"],
+    ["github-copilot/gpt-6-luna", "gpt-6-luna", "openai-responses"]
+  ]);
+  assert.ok(models.every((model) => model.owned_by === "github-copilot"));
+  assert.deepEqual(models[2].input, ["text"]);
+  assert.ok(models[3].context_window > 0);
   const fallbackFetch = async () => new Response(JSON.stringify({ data: [data[2]] }));
   assert.deepEqual(await discoverCopilotModels({ loadAuth, fetchImpl: fallbackFetch }), []);
   assert.equal((await discoverCopilotModels({ loadAuth: async () => ({ ...auth, baseUrl: "https://api.individual.githubcopilot.com" }), fetchImpl: fallbackFetch }))[0].id, "claude-hidden");

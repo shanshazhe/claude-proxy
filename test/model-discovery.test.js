@@ -1,5 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const { getGatewayModel, resolveGatewayModel } = require("../lib/pi-registry");
 const { createModelDiscovery: createDiscovery } = require("../lib/model-discovery");
 
 // These fixtures cover Codex and Copilot only; never read a developer's NVIDIA key.
@@ -315,7 +316,7 @@ test("invalidation refreshes immediately and an older pending catalog cannot res
   assert.equal((await getModels()).data[0].id, "gpt-3.4");
 });
 
-test("OpenAI Responses and Copilot Claude catalogs merge, coalesce, and cache", async () => {
+test("OpenAI and Copilot catalogs retain same-name models on distinct routes and cache them", async () => {
   let clock = 0;
   let calls = 0;
   let fail = false;
@@ -333,7 +334,7 @@ test("OpenAI Responses and Copilot Claude catalogs merge, coalesce, and cache", 
         assert.equal(options.headers.Authorization, "Bearer copilot-test");
         return ok({ data: [
           { id: "claude-sonnet-4", supported_endpoints: ["/v1/messages"], owned_by: "github-copilot", api: "anthropic-messages", model_picker_enabled: true },
-          { id: "gpt-5.4", owned_by: "openai", api: "openai-responses", model_picker_enabled: true }
+          { id: "gpt-5.4", supported_endpoints: ["/responses"], model_picker_enabled: true }
         ] });
       }
       assert.equal(url, "https://api.openai.com/v1/models");
@@ -343,8 +344,12 @@ test("OpenAI Responses and Copilot Claude catalogs merge, coalesce, and cache", 
   });
   const [first, joined] = await Promise.all([getModels(), getModels()]);
   assert.equal(calls, 2);
-  assert.deepEqual(first.data.map((model) => model.id), ["gpt-5.4", "claude-sonnet-4"]);
+  assert.deepEqual(first.data.map((model) => model.id), ["gpt-5.4", "claude-sonnet-4", "github-copilot/gpt-5.4"]);
   assert.deepEqual(joined, first);
+  for (const [id, provider] of [["openai/gpt-5.4", "openai"], ["github-copilot/gpt-5.4", "github-copilot"]]) {
+    assert.equal((await resolveGatewayModel(`anthropic/${id}`, getModels)).owned_by, provider);
+    assert.equal(getGatewayModel(id).owned_by, provider);
+  }
   await getModels();
   assert.equal(calls, 2);
   clock = 300001;

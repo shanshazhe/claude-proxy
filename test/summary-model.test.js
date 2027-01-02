@@ -377,3 +377,20 @@ test("consult image blocks reach the transport unchanged with the cache breakpoi
   // 会议模式下两位共用同一份历史，调用方的输入不被改写。
   assert.equal(input[0].content[1].cache_control, undefined);
 });
+
+
+test("Copilot Responses and Chat are selectable without changing the automatic summary provider", async () => {
+  const rows = [
+    { id: "gpt-6-luna", owned_by: "openai", api: "openai-responses" },
+    { id: "github-copilot/gpt-7-luna", owned_by: "github-copilot", api: "openai-responses" },
+    { id: "github-copilot/gemini-fixture", owned_by: "github-copilot", api: "openai-completions" }
+  ];
+  const model = createSummaryModel({ getAvailableModels: async () => ({ data: rows }), getPreferredModel: () => rows[2].id,
+    requestModelImpl: async (_body, { route }) => {
+      assert.deepEqual(route, rows[2]);
+      return { content: [{ type: "text", text: reply }] };
+    } });
+  assert.equal(await model.getDefaultModel(), rows[0].id);
+  assert.deepEqual(await model.listModels(), [rows[2].id, rows[1].id, rows[0].id]);
+  assert.equal((await model.summarize("first\nsecond")).model, rows[2].id);
+});

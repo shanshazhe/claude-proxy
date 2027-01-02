@@ -13,7 +13,7 @@ const { createModelDiscovery } = require("../lib/model-discovery");
 const { ARK_PROVIDER, isArkModelId } = require("../lib/key-providers");
 const { ArkCatalogError, arkRoute, createArkCatalog } = require("../lib/ark-catalog");
 const { readProviderApiKey } = require("../lib/pi-auth");
-const { parseWebSearchRequest, runWebSearch, toAnthropicMessage, toAnthropicEvents } = require("../lib/web-search");
+const { parseWebSearchRequest, resolveWebSearchTarget, runWebSearch, toAnthropicMessage, toAnthropicEvents } = require("../lib/web-search");
 const { createOnlineSummary, createSummarySettings, createConsultPeerModelSettings, createConsultPeerSecondModelSettings, measureSupersededReads,
   getSummaryClientSession, setFeatures: setGatewayFeatures, RETENTION_OPTIONS } = require("../lib/online-summary");
 const { createSummaryModel, DEFAULT_PROMPT: DEFAULT_SUMMARY_PROMPT } = require("../lib/summary-model");
@@ -702,7 +702,7 @@ function streamToClient(anthropicBody, model, requestId, clientRes, responseHand
 
 // Claude Code 内置 WebSearch 的独立请求：执行上游原生搜索，按客户端要求以 JSON 或 SSE 返回搜索块。
 // 不支持的选项在请求上游前拒绝；SSE 先打开并保持 keepalive，客户端断开时取消上游。
-async function answerWebSearch(anthropicBody, search, model, requestId, res, capabilities) {
+async function answerWebSearch(anthropicBody, search, model, requestId, req, res, capabilities) {
   if (search.error) {
     logWarn(requestId, "Web search request rejected", { model });
     sendJsonError(res, 400, search.error);
@@ -720,12 +720,19 @@ async function answerWebSearch(anthropicBody, search, model, requestId, res, cap
   };
   res.on("close", onClose);
   try {
+    const target = await resolveWebSearchTarget(anthropicBody.model, capabilities);
+    if (res.destroyed || res.writableEnded) return;
+    let localBackend;
+    if (target.search === "web-access") {
+      res.removeHeader("Access-Control-Allow-Origin");
+      if (!isLocalWebSearchRequest(req)) { sendJsonError(res, 403, "Local WebSearch is only available to local non-browser clients."); return; }
+      localBackend = webAccess.getSearchBackend();
+    }
     if (anthropicBody.stream) {
       if (!(await openAnthropicStream(res, model, requestId))) return;
       stopKeepAlive = startSseKeepAlive(res, requestId);
     }
-    const result = await runWebSearch(anthropicBody, search, { capabilities, control,
-      localBackend: capabilities.search === "web-access" ? webAccess.getSearchBackend() : undefined,
+    const result = await runWebSearch(anthropicBody, search, { target, control, localBackend,
       onCacheUsage: (usage) => recordCacheUsage(requestId, "OpenAI prompt cache usage", usage),
       onReplayFailure: (counts) => logEvent(requestId, "Codex replay failure", counts) });
     stopKeepAlive();
@@ -1068,11 +1075,7 @@ const server = http.createServer(async (req, res) => {
         }
         const search = parseWebSearchRequest(anthropicBody);
         if (search) {
-          if (capabilities.search === "web-access") {
-            res.removeHeader("Access-Control-Allow-Origin");
-            if (!isLocalWebSearchRequest(req)) { sendJsonError(res, 403, "Local WebSearch is only available to local non-browser clients."); return; }
-          }
-          await answerWebSearch(anthropicBody, search, clientModel, requestId, res, capabilities);
+          await answerWebSearch(anthropicBody, search, clientModel, requestId, req, res, capabilities);
           return;
         }
         const requestOptions = { route, clientHeaders: req.headers, url: req.url,

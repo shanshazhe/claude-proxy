@@ -48,7 +48,7 @@ test("Codex normalizes both upstream context-limit codes without exposing provid
   assert.equal(codexUpstreamError({ status: 400, code: "unsupported_value" }).error.code, "invalid_request_error");
 });
 
-test("Codex forwards the requested reasoning effort unchanged on GPT and NVIDIA only", () => {
+test("Codex passes the requested reasoning effort to GPT, NVIDIA and Copilot Chat", () => {
   for (const effort of ["low", "medium", "high", "xhigh", "max"]) {
     for (const route of [gpt, { ...gpt, id: "gpt-future" }, { ...gpt, api: "openai-codex-responses" }]) {
       const payload = { reasoning: { effort: "medium", summary: "auto" } };
@@ -58,6 +58,10 @@ test("Codex forwards the requested reasoning effort unchanged on GPT and NVIDIA 
     const payload = {};
     adapt({ reasoning: { effort } }, nvidia).options.adjustPayload(payload);
     assert.deepEqual(payload, { reasoning_effort: effort });
+    const copilotChat = { ...claude, api: "openai-completions" };
+    const options = adapt({ reasoning: { effort } }, copilotChat).options;
+    assert.equal(options.reasoningEffort, effort);
+    assert.equal(options.adjustPayload, undefined);
     assert.equal(adapt({ reasoning: { effort } }, claude).options.adjustPayload, undefined);
     assert.equal(adapt({ reasoning: { effort } }, { ...nvidia, owned_by: "deepseek" }).options.adjustPayload, undefined);
   }

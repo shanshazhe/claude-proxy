@@ -1,6 +1,6 @@
 # claude-proxy
 
-A local gateway for Claude Code. Access GPT through ChatGPT / Codex device authorization or an OpenAI API key, and access Claude through GitHub Copilot device authorization. Includes dynamic model discovery, a local login page, protected Claude CLI routing and Statusline setup, optional current-user macOS service registration, gateway-maintained Project Code Memory, tool and image conversion, streaming responses, Online Summary of large tool outputs, and comprehensive cache compatibility.
+A local gateway for Claude Code. Access GPT through ChatGPT / Codex device authorization or an OpenAI API key, and access Claude, GPT, Gemini and other eligible models through GitHub Copilot device authorization. Includes dynamic model discovery, a local login page, protected Claude CLI routing and Statusline setup, optional current-user macOS service registration, gateway-maintained Project Code Memory, tool and image conversion, streaming responses, Online Summary of large tool outputs, and comprehensive cache compatibility.
 
 ## Contents
 
@@ -42,7 +42,7 @@ Claude Code / Anthropic Messages client
 ```
 
 - Peer review diffs use the pinned `diff@8.0.4` (jsdiff), installed by the same `npm ci`.
-- Inference uses the pinned `@earendil-works/pi-ai@1.7.0`: OpenAI / Codex Responses for GPT, Anthropic Messages for Copilot Claude, and Chat Completions for NVIDIA Build. Pi owns provider streaming, SSE framing, and supported effort selection; the gateway bridges Anthropic Messages JSON / SSE, preserving client-visible context errors, signed reasoning replay, and downstream backpressure. The gateway does not execute client tools.
+- Inference uses the pinned `@earendil-works/pi-ai@1.7.0`: OpenAI / Codex Responses for GPT, Anthropic Messages, Responses or Chat Completions for GitHub Copilot, and Chat Completions for NVIDIA Build. Pi owns provider streaming, SSE framing, and supported effort selection; the gateway bridges Anthropic Messages JSON / SSE, preserving client-visible context errors, signed reasoning replay, and downstream backpressure. The gateway does not execute client tools.
 - All three paths use Pi's model registry and `Models.stream()` with a normalized transcript. The gateway routes by catalog provider and API metadata.
 - Token counting and server search are separate operations. Counting uses the native read-only endpoint where registered and a marked local estimate otherwise; it never invokes generation. Search uses a registered Pi-backed capability on the same account.
 - `/v1/models` merges the live catalogs for the configured credentials. Pi's bundled metadata can describe a listed model but does not make unavailable models appear.
@@ -57,7 +57,7 @@ Source layout: `lib/` contains provider, login, secure storage, setup, and cache
 2. To use the CLI configuration button, install **Claude Code** first and ensure the CLI can be found by the version probe. The gateway does not install it automatically.
 3. At least one type of upstream access:
    - A ChatGPT account that supports Codex device authorization and the requested models, or an OpenAI API key with API quota.
-   - A GitHub account with Copilot access and permission to use the selected Claude model.
+   - A GitHub account with Copilot access and permission to use the selected model.
 4. Network access to the relevant official authorization and API services, and an available local port **8082**.
 
 Successful login does not grant access to every model. Subscriptions, organization policies, model availability, regions, and quotas are controlled by the upstream service; the gateway does not bypass these restrictions. ChatGPT subscriptions and OpenAI API billing are separate access methods.
@@ -125,7 +125,9 @@ Device login stores an `openai-codex` credential. Expired credentials are refres
 2. Complete GitHub authorization at `https://github.com/login/device`.
 3. The local page polls the flow. After authorization, the proxy validates Copilot access and saves the credentials.
 
-The proxy exchanges the GitHub login token for a short-lived Copilot API token. Copilot Claude models remain subject to account and organization policies, and the catalog may be empty.
+The proxy exchanges the GitHub login token for a short-lived Copilot API token. `/v1/models` lists the account's eligible Copilot chat models, not just Claude. The gateway uses each model's advertised Anthropic Messages, Responses, or Chat Completions endpoint. Eligibility still depends on the account's model picker and policies; non-chat models and models that explicitly do not support tool calls are not listed.
+
+Existing Claude IDs such as `anthropic/claude-sonnet-5.5` stay unchanged. Other Copilot models use `anthropic/github-copilot/<model-id>` in Claude Code, so a GPT model from Copilot and the same GPT model from OpenAI/Codex appear separately. Copilot models use the Copilot login only. After updating and restarting the proxy, open a fresh Claude Code session and use `/model` to see the updated catalog.
 
 **Logout.** Once ChatGPT or Copilot is configured, a **Logout** button appears next to its Login button. ChatGPT logout deletes the saved device login (`openai-codex`) and any saved OpenAI key (`openai`); Copilot logout deletes `github-copilot`. The model catalog refreshes without a restart. `OPENAI_API_KEY` in the proxy environment is not affected, and the official accounts stay signed in on their websites.
 
@@ -468,7 +470,7 @@ The local `POST /v1/responses` endpoint accepts only loopback, non-browser reque
 
 ## Web Access
 
-NVIDIA and Copilot Claude models use built-in `WebSearch` without enabling anything on the local page. On the first local search, the proxy verifies and imports the bundled [pi-web-access](https://github.com/nicobailon/pi-web-access) search module in process. It does not copy files, register MCP tools, or issue a search at startup. The configured search provider, not NVIDIA or Copilot, receives the query, and each search returns at most 15 de-duplicated results. GPT native search and built-in `WebFetch` are unchanged.
+NVIDIA and Copilot models on Messages or Chat Completions use built-in `WebSearch` without enabling anything on the local page. On the first local search, the proxy verifies and imports the bundled [pi-web-access](https://github.com/nicobailon/pi-web-access) search module in process. It does not copy files, register MCP tools, or issue a search at startup. The configured search provider, not NVIDIA or Copilot, receives the query, and each search returns at most 15 de-duplicated results. GPT native search and built-in `WebFetch` are unchanged.
 
 - The local search route accepts only non-browser loopback JSON clients and allows up to four concurrent searches. Provider credentials and availability still apply.
 - The proxy reads provider settings only from `<CLI config directory>/pi-web-access/web-search.json`, or uses `auto` if the file is absent. Restart the proxy after changing settings. To disable local search, set `"webSearch": { "enabled": false }` in that file (remove any explicit `tools.webSearch.enabled` override). Disabled requests return HTTP 403 with `本地搜索已关闭` without calling the provider.
@@ -566,7 +568,8 @@ Claude Code's built-in **WebSearch** tool sends its own request whose only tool 
 | --- | --- |
 | GPT (`anthropic/openai/gpt-…`) | The same model and ChatGPT/Codex login (or `OPENAI_API_KEY`) |
 | Copilot Claude (`claude-…`) | One local `pi-web-access` search using the configured search provider, the same as NVIDIA. Copilot's Claude `/v1/messages` endpoint rejects server-side web search (`The use of the web search tool is not supported`), and the local search keeps working when no GPT model is available. No Copilot inference call is made for the search |
-| NVIDIA Build | One local `pi-web-access` search using the configured search provider. No NVIDIA inference call is made for the search. |
+| Copilot Responses (`anthropic/github-copilot/…`) | The newest Luna model available to the same Copilot login. If none is listed, use local `pi-web-access` (loopback, non-browser clients only). |
+| NVIDIA Build / Copilot Chat Completions | One local `pi-web-access` search using the configured search provider. No inference call is made for the search. |
 
 - **Results:** Native searches use the upstream `web_search_call` sources and citations. Local searches use URLs and titles from the search function's structured results, at most 15 per search. Both de-duplicate links; neither extracts sources from free-form text or fabricates Anthropic `encrypted_content`. A native upstream summary may be included as text.
 - **Zero hits vs. failure:** A completed search with an empty source list returns an empty result ("No links found."). A failed call or a call without a source list returns a `web_search_tool_result_error`. An upstream answer with no search call at all, authentication, rate-limit and network errors return an error instead of an empty result.
@@ -611,7 +614,7 @@ Online Summary keeps large tool outputs from filling your main model's context. 
 
 Up to 20 excerpts of up to 40 lines are included, without repeating overlapping lines, within half of the original size (4,000 to 12,000 characters). Excerpts that do not fit are listed by line range and reason so the main model can jump straight to them.
 
-**Summary model.** By default the proxy picks the newest Luna model (for example `gpt-6-luna`, which needs ChatGPT login or `OPENAI_API_KEY`) and falls back to the newest Haiku model (Copilot). The detection is cached until the proxy restarts. You can choose another GPT, Copilot Claude, Z.ai, DeepSeek, Kimi, Moonshot or MiniMax model (when that key is saved) on the **Settings** tab; a chosen model is tried first and falls back to Luna, then Haiku, if it fails. Each summary has a 30-second timeout. Outputs over 1 MiB are sent to the model as their first and last ~512 KiB with the omitted line range noted. If every model fails, the original output is kept.
+**Summary model.** By default the proxy picks the newest Luna model (for example `gpt-6-luna`, which needs ChatGPT login or `OPENAI_API_KEY`) and falls back to the newest Haiku model (Copilot). The detection is cached until the proxy restarts. You can choose another GPT, Copilot model, Z.ai, DeepSeek, Kimi, Moonshot or MiniMax model (when that key is saved) on the **Settings** tab; a chosen model is tried first and falls back to Luna, then Haiku, if it fails. Each summary has a 30-second timeout. Outputs over 1 MiB are sent to the model as their first and last ~512 KiB with the omitted line range noted. If every model fails, the original output is kept.
 
 GPT and Claude summaries and background completions use the same Pi dispatcher as generation, with replay disabled (`remember: false`; the Peer Consult read-only review loop is the exception, see above) and agent initiation (`agent: true`, setting Copilot's `X-Initiator: agent`). This is a single model request per attempt, not a second agent loop; existing model selection, prompts, settings, and fallback controls are unchanged.
 
@@ -713,7 +716,7 @@ A custom `OPENAI_BASE_URL` receives the API key, model requests, and conversatio
 | Login status returns 403 | Reload the local page to refresh its nonce; do not use another Host, a proxy, a cross-origin page, or a POST without Origin |
 | Device code expires / login fails | Complete authorization on the official website, check account permissions and network / device-authorization availability, then start again |
 | OpenAI 401 / refresh failure | Check environment overrides, storage permissions, and token validity; log in again through the page, and do not paste tokens into logs |
-| Copilot 403 / no Claude models | Check the Copilot subscription, organization authorization, model picker, and policies; confirm the account can access the model |
+| Copilot 403 / no Copilot models | Check the Copilot subscription, organization authorization, model picker, and policies; confirm the account can access the model |
 | `/v1/models` is temporarily empty | Initial discovery may exceed the response budget; retry later. Missing credentials, upstream outages, or unavailable permissions do not produce a fabricated default model |
 | CLI configuration button is unavailable | Ensure Claude CLI is discoverable, matching credentials exist, settings are valid and writable, and authentication conflicts have been resolved manually |
 | Statusline is unavailable / setup fails | Check that Claude Code can run, its settings are writable, and the HUD marketplace is reachable for first install. Restart a running proxy after updating its code |

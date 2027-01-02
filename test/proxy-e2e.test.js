@@ -9,6 +9,7 @@ const { createRequire } = require("module");
 const { createCredentialStore } = require("../lib/credential-store");
 const { buildLaunch } = require("../lib/claude-launch");
 const { claudeEvents, claudeSse } = require("./helpers/claude-fixture");
+const { chatSse } = require("./helpers/pi-fixture");
 
 for (const platform of ["mac", "windows"]) {
   test(`${platform} isolated HTTP gateway covers both providers, protected setup and read-only startup`, async (t) => {
@@ -33,12 +34,17 @@ for (const platform of ["mac", "windows"]) {
     const upstream = [];
     const searchBackends = [];
     const discoveryOptions = [];
+    let copilotSearchModels = ["gpt-test"];
+    const extraCopilot = [
+      { id: "github-copilot/gpt-test", upstream_id: "gpt-test", owned_by: "github-copilot", api: "openai-responses" },
+      { id: "github-copilot/gemini-3.8-flash", upstream_id: "gemini-3.8-flash", owned_by: "github-copilot", api: "openai-completions" }
+    ];
     const invalidations = [];
     let authOptions;
     const usage = { input_tokens: 100, output_tokens: 3, input_tokens_details: { cached_tokens: 64 } };
     const openaiFetch = async (url, options) => {
       const payload = JSON.parse(options.body);
-      upstream.push({ url, payload });
+      upstream.push({ url, payload, authorization: new Headers(options.headers).get("authorization") });
       const item = { type: "message", id: "msg_mock", role: "assistant", status: "completed",
         content: [{ type: "output_text", text: "mock reply", annotations: [] }] };
       const native = { id: "resp_mock", status: "completed", output: [item], usage };
@@ -96,6 +102,10 @@ for (const platform of ["mac", "windows"]) {
       return new Response(frames.map((event) => `data: ${JSON.stringify(event)}\n\n`).join("") + "data: [DONE]\n\n",
         { headers: { "Content-Type": "text/event-stream" } });
     };
+    const chatFetch = async (url, options) => {
+      upstream.push({ url, payload: JSON.parse(options.body), authorization: new Headers(options.headers).get("authorization") });
+      return chatSse({ content: "Copilot chat reply" }, "stop");
+    };
     const { requestPiModel } = nativeRequire("../lib/pi-model");
     const copilot = nativeRequire("../lib/github-copilot");
     const setup = nativeRequire("../lib/claude-setup");
@@ -139,7 +149,7 @@ for (const platform of ["mac", "windows"]) {
           discoveryOptions.push({ ...options, gptOnly });
           return { object: "list", data: gptOnly ? [{ id: "gpt-test", owned_by: "openai", api: "openai-responses", context_window: 872000 }]
             : [{ id: "gpt-test", owned_by: "openai", api: "openai-responses" }, { id: "claude-sonnet-test", owned_by: "github-copilot", api: "anthropic-messages" },
-              { id: "vendor/model-test", owned_by: "nvidia", api: "openai-completions" },
+              ...extraCopilot, { id: "vendor/model-test", owned_by: "nvidia", api: "openai-completions" },
               ...["volcengine-ark", "anthropic/volcengine-ark[1m]", "volcengine-ark/foreign"].map((id) =>
                 ({ id, owned_by: "nvidia", api: "openai-completions" }))] };
         }, { invalidate: () => invalidations.push(gptOnly) }) };
@@ -174,12 +184,15 @@ for (const platform of ["mac", "windows"]) {
           createConsultPeerSecondModelSettings: (options) => observations.createConsultPeerSecondModelSettings({ ...options, configFile: path.join(root, "features.json") }) };
         if (name === "../lib/pi-model") return { requestPiModel: (body, options) => requestPiModel(body, {
           ...options, apiKey: "mock-only", pace: async () => {},
-          fetchImpl: body.model.startsWith("claude-") ? copilotFetch : body.model === "vendor/model-test" ? nvidiaFetch : openaiFetch,
-          loadAuth: async () => body.model.startsWith("claude-")
-            ? { token: "mock-only", baseUrl: "https://mock.example" } : { kind: "api", token: "mock-only" } }) };
+          fetchImpl: options.route.api === "anthropic-messages" ? copilotFetch : options.route.api === "openai-completions"
+            ? (options.route.owned_by === "github-copilot" ? chatFetch : nvidiaFetch) : openaiFetch,
+          loadAuth: async () => options.route.owned_by === "github-copilot"
+            ? { token: "mock-copilot", baseUrl: "https://mock.example" } : { kind: "api", token: "mock-only" } }) };
         if (name === "../lib/web-search") {
           const search = nativeRequire(name);
-          return { ...search, runWebSearch: (body, tool, opts) => search.runWebSearch(body, tool, { ...opts,
+          return { ...search, resolveWebSearchTarget: (model, capabilities) => search.resolveWebSearchTarget(model, capabilities, {
+            listCopilotModels: async () => copilotSearchModels
+          }), runWebSearch: (body, tool, opts) => search.runWebSearch(body, tool, { ...opts,
             localSearch: async (backend, args) => {
               assert.match(backend.script, /pi-search\.mjs$/);
               assert.equal(args.query, "fixture query");
@@ -187,9 +200,10 @@ for (const platform of ["mac", "windows"]) {
               return { results: [{ url: "https://local.example/", title: "Local result" }] };
             },
             requestGptImpl: async (request, options) => {
-              assert.equal(request.model, "gpt-test");
-              searchBackends.push("responses");
-              options.adjustPayload({}, { kind: "codex" });
+              const copilot = Boolean(options.loadAuth);
+              assert.equal(request.model, copilot ? "gpt-6-luna" : "gpt-test");
+              searchBackends.push(copilot ? "copilot-responses" : "responses");
+              options.adjustPayload({}, { kind: copilot ? "copilot" : "codex" });
               options.onProviderEvent({ type: "response.completed", response: { output: [
                 { type: "web_search_call", id: "fixture", status: "completed", action: { type: "search",
                   sources: [{ type: "url", url: "https://responses.example/" }] } }
@@ -198,7 +212,7 @@ for (const platform of ["mac", "windows"]) {
           }) };
         }
         if (name === "../lib/pi-capabilities") return { ...nativeRequire(name), countTokens: (body, req, res, capabilities) =>
-          body.model.startsWith("volcengine-ark/") ? nativeRequire(name).countTokens(body, req, res, capabilities)
+          capabilities.count !== "native" ? nativeRequire(name).countTokens(body, req, res, capabilities)
             : copilot.forwardClaudeCount(body, req, res, { fetchImpl: copilotFetch,
               loadAuth: async () => ({ token: "mock-only", baseUrl: "https://mock.example" }) }) };
         return nativeRequire(name);
@@ -264,7 +278,8 @@ for (const platform of ["mac", "windows"]) {
     assert.equal(memory.headers.get("access-control-allow-origin"), null);
     assert.deepEqual(memoryCalls, ["factory", true]);
     const models = await (await fetch(base + "/v1/models?limit=1000")).json();
-    assert.deepEqual(models.data.map((model) => model.id), ["anthropic/openai/gpt-test", "anthropic/claude-sonnet-test", "anthropic/vendor/model-test"]);
+    assert.deepEqual(models.data.map((model) => model.id), ["anthropic/openai/gpt-test", "anthropic/claude-sonnet-test",
+      ...extraCopilot.map(({ id }) => `anthropic/${id}`), "anthropic/vendor/model-test"]);
     assert.equal(discoveryOptions.at(-1)?.waitForRefresh, false);
     assert.equal(discoveryOptions.at(-1)?.gptOnly, false);
     for (const [value, expected] of [["true", true], ["false", false], ["invalid", false]]) {
@@ -464,7 +479,8 @@ for (const platform of ["mac", "windows"]) {
     assert.equal(configureOpenCode.status, 200);
     const openCodePath = path.join(root, ".config", "opencode", "opencode.jsonc");
     const openCodeModels = JSON.parse(fs.readFileSync(openCodePath, "utf8")).provider["claude-proxy"].models;
-    assert.deepEqual(Object.keys(openCodeModels), ["anthropic/claude-sonnet-test", "anthropic/openai/gpt-test", "anthropic/vendor/model-test"]);
+    assert.deepEqual(Object.keys(openCodeModels), ["anthropic/claude-sonnet-test", "anthropic/github-copilot/gemini-3.8-flash",
+      "anthropic/github-copilot/gpt-test", "anthropic/openai/gpt-test", "anthropic/vendor/model-test"]);
     assert.equal(openCodeModels["anthropic/vendor/model-test"].limit.context, 200000);
     const openCodeResult = await fetch(base + "/v1/messages", { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ model: "anthropic/openai/gpt-test", max_tokens: 100, messages: [{ role: "user", content: "OpenCode fixture" }] }) });
@@ -476,8 +492,8 @@ for (const platform of ["mac", "windows"]) {
 
     const gpt = "anthropic/openai/gpt-test";
     const nvidia = "anthropic/vendor/model-test[1m]";
-    const search = (model, extraHeaders = {}) => fetch(base + "/v1/messages", { method: "POST", headers: { "Content-Type": "application/json", ...extraHeaders },
-      body: JSON.stringify({ model, max_tokens: 100, messages: [{ role: "user", content: "Perform a web search for the query: fixture query" }],
+    const search = (model, extraHeaders = {}, stream = false) => fetch(base + "/v1/messages", { method: "POST", headers: { "Content-Type": "application/json", ...extraHeaders },
+      body: JSON.stringify({ model, stream, max_tokens: 100, messages: [{ role: "user", content: "Perform a web search for the query: fixture query" }],
         tools: [{ type: "web_search_20250305", name: "web_search" }] }) });
     const fromBrowser = await search(nvidia, { Origin: "https://example.test" });
     assert.equal(fromBrowser.status, 403);
@@ -490,6 +506,24 @@ for (const platform of ["mac", "windows"]) {
       assert.equal(body.content.find((b) => b.type === "web_search_tool_result").content[0].url, url);
     }
     assert.deepEqual(searchBackends, ["responses", "local", "responses"]);
+    const copilotModel = `anthropic/${extraCopilot[0].id}`;
+    for (const headers of [{ Origin: "https://example.test" }, { "Sec-Fetch-Site": "same-origin" }]) {
+      const blocked = await search(copilotModel, headers, true);
+      assert.equal(blocked.status, 403);
+      assert.equal(blocked.headers.get("access-control-allow-origin"), null);
+      assert.match(blocked.headers.get("content-type"), /application\/json/);
+      await blocked.json();
+    }
+    assert.deepEqual(searchBackends, ["responses", "local", "responses"], "browser requests must not fall back");
+    const fallback = await search(copilotModel, {}, true);
+    assert.equal(fallback.status, 200);
+    assert.equal(fallback.headers.get("access-control-allow-origin"), null);
+    assert.match(await fallback.text(), /https:\/\/local\.example\//);
+    copilotSearchModels = ["gpt-6-luna"];
+    const nativeSearch = await search(copilotModel, { Origin: "https://example.test" });
+    assert.equal(nativeSearch.status, 200);
+    assert.match(await nativeSearch.text(), /https:\/\/responses\.example\//);
+    assert.deepEqual(searchBackends, ["responses", "local", "responses", "local", "copilot-responses"]);
     const codexConfig = path.join(root, ".codex", "config.toml");
     const codexApi = "/api/auth/codex";
     const configureCodex = (route) => fetch(base + codexApi + route, { method: "POST", headers, body: "{}" });
@@ -544,6 +578,35 @@ for (const platform of ["mac", "windows"]) {
     assert.doesNotMatch(JSON.stringify(claudeInput.filter(({ role }) => role === "user")), /Updated policy/);
     assert.match(JSON.stringify(claudeInput.find(({ role }) => role === "system")), /Updated policy/);
     assert.doesNotMatch(JSON.stringify(copilotAnswer), /native thought|native-signature|native-redacted-data/);
+    for (const [row, endpoint, text] of [[extraCopilot[0], "/responses", "mock reply"], [extraCopilot[1], "/chat/completions", "Copilot chat reply"]]) {
+      const model = `anthropic/${row.id}`;
+      for (const stream of [false, true]) {
+        const response = await fetch(base + "/v1/messages", { method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ model, stream, max_tokens: 50, messages: [{ role: "user", content: "hello" }] }) });
+        const result = await response.text();
+        assert.equal(response.status, 200, result);
+        assert.ok(result.includes(text));
+        if (stream) assert.match(result, /event: message_stop/);
+        else assert.equal(JSON.parse(result).model, model);
+        assert.equal(upstream.at(-1).url, "https://mock.example" + endpoint);
+        assert.equal(upstream.at(-1).payload.model, row.upstream_id);
+        assert.equal(upstream.at(-1).authorization, "Bearer mock-copilot");
+      }
+      const counted = await countArk(model);
+      assert.equal(counted.headers.get("x-token-count-method"), "conservative-utf8-estimate");
+      assert.ok((await counted.json()).input_tokens > 0);
+      const codex = await responses({ model });
+      const native = await codex.json();
+      assert.equal(codex.status, 200, JSON.stringify(native));
+      assert.equal(native.output[0].content[0].text, text);
+      if (row.api === "openai-completions") {
+        for (const effort of ["low", "high"]) {
+          const requested = await responses({ model, reasoning: { effort } });
+          assert.equal(requested.status, 200, await requested.text());
+          assert.equal(upstream.at(-1).payload.reasoning_effort, effort);
+        }
+      }
+    }
     const directFetch = await fetch(base + "/v1/web-fetch", { method: "POST",
       headers: { "Content-Type": "application/json" }, body: '{"url":"https://example.test/"}' });
     assert.equal(directFetch.status, 404, "WebFetch stays a Claude Code client tool");

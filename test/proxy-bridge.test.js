@@ -546,13 +546,13 @@ for (const platform of ["mac", "windows"]) {
       { type: "text", text: "Summary." }];
     const context = {
       require: (name) => name === "../lib/web-search" ? { ...nativeRequire(name), runWebSearch: async (body, search, options) => {
-        searches.push({ body, search, backend: options.capabilities.search, local: options.localBackend });
+        searches.push({ body, search, backend: options.target.search, local: options.localBackend });
         if (hang) {
           await new Promise((resolve, reject) => {
             options.control.abort = (message, status) => { aborted++; reject(Object.assign(new Error(message), { status })); };
           });
         }
-        return { content, searches: 1, hits: 1, model: body.model, authKind: options.capabilities.search === "web-access" ? "web-access" : "codex", capped: false, usage: null };
+        return { content, searches: 1, hits: 1, model: body.model, authKind: options.target.search === "web-access" ? "web-access" : "codex", capped: false, usage: null };
       } }
         : name === "../lib/pi-model" ? { requestPiModel: async () => { throw new Error("conversation upstream must not be called"); } }
         : name === "../lib/pi-capabilities" ? { ...nativeRequire(name), countTokens: async (body, request, response) => {

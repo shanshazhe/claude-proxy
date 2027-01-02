@@ -128,3 +128,15 @@ test("catalog limits override family names and stale 1M suffixes without mutatio
     assert.equal(toGatewayModels({ data: [model("gpt-6-sol", value)] }).data[0].display_name, "gpt-6-sol");
   }
 });
+
+
+test("Copilot non-Claude entries are provider-qualified without Claude's [1m] suffix", () => {
+  const { data } = toGatewayModels({ data: [
+    { id: "github-copilot/gpt-fixture", owned_by: "github-copilot", api: "openai-responses", context_window: 1000000 },
+    { id: "github-copilot/gemini-fixture", owned_by: "github-copilot", api: "openai-completions", context_window: 1048576 }
+  ] });
+  assert.deepEqual(data.map(({ id, display_name, description }) => [id, display_name, description]), [
+    ["anthropic/github-copilot/gpt-fixture", "github-copilot/gpt-fixture", "GitHub Copilot"],
+    ["anthropic/github-copilot/gemini-fixture", "github-copilot/gemini-fixture", "GitHub Copilot"]
+  ]);
+});

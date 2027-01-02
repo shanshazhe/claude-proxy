@@ -6,7 +6,9 @@ const path = require("node:path");
 for (const platform of ["mac", "windows"]) {
   test(`${platform} proxy keeps auth before API CORS and limits startup settings sync to successful listen`, () => {
     const source = fs.readFileSync(path.resolve(platform, "proxy.js"), "utf8");
-    assert.ok(source.indexOf("if (await authRouter(req, res)) return;") < source.indexOf("Access-Control-Allow-Origin"));
+    const auth = source.indexOf("if (await authRouter(req, res)) return;");
+    const cors = source.indexOf('res.setHeader("Access-Control-Allow-Origin", "*")');
+    assert.ok(auth >= 0 && cors > auth);
     assert.match(source, /credentialStore\.migrate\(/);
     assert.match(source, /getSettingsPaths\(\) \{ return \[getClaudeSettingsPath\(\)\]; \}/);
     assert.match(source, /if \(!route\?\.api\) \{ sendJsonError\(res, 400/);
