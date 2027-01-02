@@ -109,36 +109,40 @@ test("Codex retains writes through an old descriptor in the private backup", { s
   } finally { fs.closeSync(fd); }
 });
 
-test("Codex removes an edited managed Peer Consult registration only with current confirmation", async (t) => {
-  const { file, directory, manager } = fixture(t);
-  const original = '# keep this\n[mcp_servers.custom]\ncommand = "other"\n';
-  fs.writeFileSync(file, original);
-  await manager.configure("web-access", true);
-  const withoutPeer = fs.readFileSync(file, "utf8");
-  await manager.configure("peer-consult", true);
-  const installed = fs.readFileSync(file, "utf8");
-  const edited = installed.replace("# end gateway-mcp consult-peer", '[mcp_servers."consult-peer".tools.consult_peer]\napproval_mode = "approve"\n# end gateway-mcp consult-peer');
-  fs.writeFileSync(file, edited);
-  const current = manager.getStatus("peer-consult");
-  assert.equal(current.state, "edited");
-  assert.match(current.removalToken, /^[a-f0-9]{64}$/);
-  await assert.rejects(manager.configure("peer-consult", false), { code: "CODEX_MCP_CONFIRM_REMOVAL" });
-  await assert.rejects(manager.configure("peer-consult", true), { code: "CODEX_MCP_CONFIRM_REMOVAL" });
-  assert.equal(fs.readFileSync(file, "utf8"), edited);
+for (const [kind, name] of [["peer-consult", "consult-peer"], ["web-access", "pi-web-access"]]) {
+  test(`Codex replaces or removes ${name} after Codex stores tool approvals`, async (t) => {
+    const { file, directory, manager } = fixture(t);
+    const original = '# keep this\n[mcp_servers.custom]\ncommand = "other"\n';
+    fs.writeFileSync(file, original);
+    await manager.configure(kind, true);
+    const installed = fs.readFileSync(file, "utf8");
+    const edited = installed.replace(`# end gateway-mcp ${name}`, `\n[mcp_servers.${name}.tools.example]\napproval_mode = "approve"\n# end gateway-mcp ${name}`);
+    fs.writeFileSync(file, edited);
+    assert.equal(manager.getStatus(kind).state, "installed");
+    const replaced = await manager.configure(kind, true);
+    assert.equal(fs.readFileSync(path.join(directory, replaced.backup, "config.toml"), "utf8"), edited);
+    assert.deepEqual(parse(fs.readFileSync(file, "utf8")), parse(installed));
+    fs.writeFileSync(file, edited);
+    assert.equal((await manager.configure(kind, false)).state, "absent");
+    assert.deepEqual(parse(fs.readFileSync(file, "utf8")), parse(original));
+    assert.match(fs.readFileSync(file, "utf8"), /^# keep this\n/);
+  });
 
-  const unrelated = edited.replace("# keep this", "# changed concurrently");
-  fs.writeFileSync(file, unrelated);
-  await assert.rejects(manager.configure("peer-consult", false, current.removalToken), { code: "CODEX_MCP_CHANGED" });
-  assert.equal(fs.readFileSync(file, "utf8"), unrelated);
-  const next = manager.getStatus("peer-consult");
-  const result = await manager.configure("peer-consult", false, next.removalToken);
-  assert.equal(result.state, "absent");
-  assert.equal(result.changed, true);
-  assert.equal(fs.readFileSync(file, "utf8"), withoutPeer.replace("# keep this", "# changed concurrently"));
-  assert.equal(fs.readFileSync(path.join(directory, result.backup, "config.toml"), "utf8"), unrelated);
-  assert.equal(manager.getStatus("web-access").state, "installed");
-  assert.equal((await manager.configure("peer-consult", true)).state, "installed");
-});
+  test(`Codex replaces or removes a manual ${name} entry`, async (t) => {
+    const { file, manager } = fixture(t);
+    const before = '\uFEFF# keep this\nmodel = "gpt"\n';
+    const after = '[mcp_servers.custom]\ncommand = "other"\n';
+    const manual = `${before}[mcp_servers."${name}"]\ncommand = "manual"\n[mcp_servers.${name}.env]\nA = "b"\n${after}`;
+    fs.writeFileSync(file, manual);
+    assert.equal(manager.getStatus(kind).state, "outdated");
+    assert.equal((await manager.configure(kind, true)).state, "installed");
+    assert.equal(manager.getStatus(kind).state, "installed");
+    assert.ok(fs.readFileSync(file, "utf8").startsWith(before + after));
+    fs.writeFileSync(file, manual);
+    assert.equal((await manager.configure(kind, false)).state, "absent");
+    assert.equal(fs.readFileSync(file, "utf8"), before + after);
+  });
+}
 
 test("Codex removes only the named MCP tables and preserves interleaved project and server settings", async (t) => {
   const { file, manager } = fixture(t);
@@ -153,30 +157,22 @@ test("Codex removes only the named MCP tables and preserves interleaved project 
     .replace("# end gateway-mcp consult-peer", project + approval + "# end gateway-mcp consult-peer")
     .replace("# end gateway-mcp pi-web-access\r\n", other + "# end gateway-mcp pi-web-access");
   fs.writeFileSync(file, edited);
-  const peer = manager.getStatus("peer-consult");
-  assert.equal(peer.state, "edited");
+  assert.equal(manager.getStatus("peer-consult").state, "installed");
   assert.equal(manager.getStatus("web-access").state, "installed");
-  await assert.rejects(manager.configure("peer-consult", false), { code: "CODEX_MCP_CONFIRM_REMOVAL" });
-  assert.equal((await manager.configure("peer-consult", false, peer.removalToken)).state, "absent");
+  assert.equal((await manager.configure("peer-consult", false)).state, "absent");
   assert.equal((await manager.configure("web-access", false)).state, "absent");
   assert.equal(fs.readFileSync(file, "utf8"), original + "\r\n" + project + "\r\n" + other);
   assert.equal((await manager.configure("peer-consult", true)).state, "installed");
   assert.equal((await manager.configure("web-access", true)).state, "installed");
 });
 
-test("Codex refuses manual, edited, and symlink registrations", async (t) => {
+test("Codex refuses inline and symlink registrations", async (t) => {
   const { file, manager } = fixture(t);
-  const manual = '[mcp_servers."consult-peer"]\ncommand = "manual"\n';
-  fs.writeFileSync(file, manual);
+  const edited = 'mcp_servers = { "consult-peer" = { command = "manual" } }\n';
+  fs.writeFileSync(file, edited);
   assert.equal(manager.getStatus("peer-consult").state, "conflict");
   await assert.rejects(manager.configure("peer-consult", false), { code: "CODEX_MCP_CONFLICT" });
   await assert.rejects(manager.configure("peer-consult", true), { code: "CODEX_MCP_CONFLICT" });
-  assert.equal(fs.readFileSync(file, "utf8"), manual);
-  fs.writeFileSync(file, "");
-  await manager.configure("peer-consult", true);
-  const edited = fs.readFileSync(file, "utf8").replace("1320", "20");
-  fs.writeFileSync(file, edited);
-  await assert.rejects(manager.configure("peer-consult", false), { code: "CODEX_MCP_CONFLICT" });
   assert.equal(fs.readFileSync(file, "utf8"), edited);
   if (process.platform !== "win32") {
     fs.renameSync(file, `${file}.saved`);

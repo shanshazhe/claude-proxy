@@ -552,39 +552,31 @@
       const endpoint = `/api/auth/${clientId}/${route}`;
       let busy = false;
       let version = 0;
-      let removalToken;
       const read = () => apiRequest(endpoint).catch(() => ({ state: "unavailable" }));
-      function render({ state, gatewayEnabled, removalToken: token, backup }, error) {
-        removalToken = state === "edited" ? token : undefined;
-        toggle.checked = ["installed", "outdated", "edited"].includes(state);
-        toggle.disabled = busy || (!removalToken && !["absent", "installed", "outdated"].includes(state));
+      function render({ state, gatewayEnabled, backup }, error) {
+        toggle.checked = ["installed", "outdated"].includes(state);
+        toggle.disabled = busy || !["absent", "installed", "outdated"].includes(state);
         const messages = {
           absent: backup ? `Removed ${label} from ${client}. Backup in the Codex config directory: ${backup}.` : `${label} is not registered in ${client}.`,
-          installed: `Registered in ${client}.`,
-          edited: `Registered in ${client} with custom settings. Uncheck to remove after confirmation.`,
+          installed: backup ? `Registered in ${client}, replacing the previous entry. Backup in the Codex config directory: ${backup}.` : `Registered in ${client}.`,
           outdated: "Registration or the bundled server is outdated. Turn this off and back on to refresh it.",
-          conflict: clientId === "codex" ? `A ${server} entry already exists or was edited, or Codex’s config path is unsafe. No files were changed.` :
+          conflict: clientId === "codex" ? `The ${server} entry cannot be edited safely, or Codex’s config path is unsafe. No files were changed.` :
             `A ${server} entry already exists or was edited. Manage it in ${client}’s config; it was left unchanged.`,
           invalid_config: "Codex config.toml has invalid TOML or UTF-8. Fix it and reopen this tab.",
           unavailable: `Unable to read ${client}’s MCP configuration.`
         };
-        const hint = needsGateway && (state === "installed" || state === "edited") && !gatewayEnabled
+        const hint = needsGateway && state === "installed" && !gatewayEnabled
           ? " Turn on Peer Consult in Settings before making a call." : "";
         setMessage(element, error || (messages[state] || messages.unavailable) + hint, error ? "error" : "");
       }
       toggle.addEventListener("change", async () => {
         if (busy || toggle.disabled) return;
         const enabled = toggle.checked;
-        const token = !enabled ? removalToken : undefined;
-        if (token) {
-          toggle.checked = true;
-          if (!window.confirm("Remove Peer Consult from Codex? Its custom per-tool settings, including approvals, will also be removed. A backup will be kept.")) return;
-        }
         busy = true;
         version++;
         toggle.disabled = true;
         try {
-          const result = await apiRequest(`${endpoint}/configure`, { method: "POST", body: JSON.stringify({ enabled, removalToken: token }) });
+          const result = await apiRequest(`${endpoint}/configure`, { method: "POST", body: JSON.stringify({ enabled }) });
           busy = false;
           render(result);
         } catch (error) {

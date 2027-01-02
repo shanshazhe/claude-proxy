@@ -127,24 +127,23 @@ test("Codex MCP endpoints guard and separate the two registrations", async (t) =
   assert.deepEqual(operations, [["peer-consult", true], ["web-access", false]]);
 });
 
-test("Edited Codex Peer Consult confirmation is accepted only for removal", async (t) => {
-  const removalToken = "a".repeat(64);
+test("Codex MCP toggles accept only enabled and report the backup", async (t) => {
   const backup = ".codex-mcp-12345678-1234-1234-1234-123456789abc.bak";
   const operations = [];
   const { api } = await fixture(t, { codexMcp: {
-    getStatus: () => ({ state: "edited", removalToken, private: "must not be exposed" }),
-    configure: (...args) => { operations.push(args); return { state: "absent", changed: true, backup }; }
+    getStatus: () => ({ state: "installed", private: "must not be exposed" }),
+    configure: (...args) => { operations.push(args); return { state: args[1] ? "installed" : "absent", changed: true, backup }; }
   } });
-  const peer = "/api/auth/codex/peer-consult";
-  const post = (route, body) => api(`${route}/configure`, { method: "POST", body: JSON.stringify(body) });
-  assert.deepEqual(JSON.parse((await api(peer)).text), { state: "edited", gatewayEnabled: false, removalToken });
-  assert.equal((await post(peer, { enabled: true, removalToken })).status, 400);
-  assert.equal((await post(peer, { enabled: false, removalToken: "bad" })).status, 400);
-  assert.equal((await post("/api/auth/codex/web-access", { enabled: false, removalToken })).status, 400);
-  assert.deepEqual(JSON.parse((await post(peer, { enabled: false, removalToken })).text), {
-    state: "absent", gatewayEnabled: false, changed: true, backup: `${backup}/config.toml`
-  });
-  assert.deepEqual(operations, [["peer-consult", false, removalToken]]);
+  const web = "/api/auth/codex/web-access";
+  const post = (body) => api(`${web}/configure`, { method: "POST", body: JSON.stringify(body) });
+  assert.deepEqual(JSON.parse((await api(web)).text), { state: "installed" });
+  assert.equal((await post({ enabled: false, removalToken: "a".repeat(64) })).status, 400);
+  for (const enabled of [true, false]) {
+    assert.deepEqual(JSON.parse((await post({ enabled })).text), {
+      state: enabled ? "installed" : "absent", changed: true, backup: `${backup}/config.toml`
+    });
+  }
+  assert.deepEqual(operations, [["web-access", true], ["web-access", false]]);
 });
 
 test("Pi settings require guarded local requests and expose only client configuration state", async (t) => {

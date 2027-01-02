@@ -1265,31 +1265,23 @@ test("Codex MCP controls send separate registration requests", async () => {
   ]);
 });
 
-test("Edited Codex Peer Consult stays checked until removal is confirmed", async () => {
-  const removalToken = "a".repeat(64);
+test("Codex Web Access unchecks without confirmation and shows the backup", async () => {
   const page = pageHarness(async () => [], { requestImpl: async (url, options) => {
-    if (new URL(url).pathname === "/api/auth/codex/peer-consult") return response({ state: "edited", removalToken });
     if (options.method === "POST") return response({ state: "absent", backup: ".codex-mcp-fixture.bak/config.toml" });
-    return response({ state: "absent" });
+    return response({ state: new URL(url).pathname === "/api/auth/codex/web-access" ? "outdated" : "absent" });
   } });
   page.element("tab-codex").listeners.click();
   await new Promise((resolve) => setImmediate(resolve));
-  const toggle = page.element("codex-peer-enabled");
+  const toggle = page.element("codex-web-access-enabled");
   assert.equal(toggle.disabled, false);
   assert.equal(toggle.checked, true);
-  page.window.confirm = () => false;
-  toggle.checked = false;
-  await toggle.listeners.change();
-  assert.equal(toggle.checked, true);
-  assert.ok(!page.requests.some(({ options }) => options.method === "POST"));
-  page.window.confirm = (message) => message.includes("approvals");
   toggle.checked = false;
   await toggle.listeners.change();
   assert.equal(toggle.checked, false);
   const post = page.requests.find(({ options }) => options.method === "POST");
-  assert.equal(new URL(post.url).pathname, "/api/auth/codex/peer-consult/configure");
-  assert.deepEqual(JSON.parse(post.options.body), { enabled: false, removalToken });
-  assert.match(page.element("codex-peer-status").textContent, /Backup.*config\.toml/);
+  assert.equal(new URL(post.url).pathname, "/api/auth/codex/web-access/configure");
+  assert.deepEqual(JSON.parse(post.options.body), { enabled: false });
+  assert.match(page.element("codex-web-access-status").textContent, /Backup.*config\.toml/);
 });
 
 test("Codex Configure shows the plain command and Remove Config restores defaults", async () => {
